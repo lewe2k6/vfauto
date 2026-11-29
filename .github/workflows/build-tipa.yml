@@ -58,9 +58,9 @@ jobs:
       - name: Publish Direct Download Release for Safari iPhone
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v5.5.0-ts
-          name: "Pin & Nhiệt Độ v5.5.0 (Lọc Không Chở Người Bike) + CoolDash6 v1.0"
-          body: "Bao gồm: (1) PinNhietDo_TS.tipa / .ipa v5.5.0 (Chế độ Không chở người lọc giá đơn Bike mặc định 50k + tách riêng Express chở hàng + từ chối Express Long Châu + Snipe kqueue 2 Pha + Dual-Strip Micro-OCR 15ms); (2) BanMap_TS.tipa / .ipa v1.0; (3) CoolDash6.ipa v1.0."
+          tag_name: v5.5.1-ts
+          name: "Pin & Nhiệt Độ v5.5.1 (Đọc Giá Gốc Chưa Áp Mã + Probe Mã Đơn Express 2H) + CoolDash6 v1.0"
+          body: "Bao gồm: (1) PinNhietDo_TS.tipa / .ipa v5.5.1 (Fix đọc giá gốc fee.total_fee trước giảm giá cho cả Bike/Food/Express + fallback chuẩn khi không áp mã + log [EXP-MÃ] theo dõi partner_trip_id trên đơn Express 2H/Shopee); (2) BanMap_TS.tipa / .ipa v1.0; (3) CoolDash6.ipa v1.0."
           prerelease: false
           files: |
             build/PinNhietDo_TS.tipa

@@ -451,6 +451,20 @@
     return nil;
 }
 
+static inline NSInteger resolvedOriginalFareFromSniffed(GSMSniffedOrder *s) {
+    if (!s) return 0;
+    if (s.originalFareVND >= 5000) return s.originalFareVND;
+    if (s.totalFeeVND >= 5000)     return s.totalFeeVND;
+    if (s.totalPayVND >= 5000)     return s.totalPayVND;
+    return s.baseFeeVND;
+}
+
+static inline NSString *discountNoteForSniffed(GSMSniffedOrder *s) {
+    if (!s || s.discountVND < 1000 || s.originalFareVND < 5000) return @"";
+    NSInteger afterPromo = (s.originalFareVND > s.discountVND) ? (s.originalFareVND - s.discountVND) : 0;
+    return [NSString stringWithFormat:@" [gốc, sau mã %ldđ]", (long)afterPromo];
+}
+
 - (OrderActionType)evaluateNonFoodActionForSniffedOrder:(GSMSniffedOrder *)sniffed
                                                  config:(FilterConfig *)config
                                               outReason:(NSString * __strong *)outReason {
@@ -459,7 +473,8 @@
         return OrderActionNone;
     }
 
-    NSInteger fare = sniffed.totalPayVND;
+    NSInteger fare = resolvedOriginalFareFromSniffed(sniffed);
+    NSString *discNote = discountNoteForSniffed(sniffed);
     NSString *svcLabel = sniffed.serviceDisplayName.length > 0
         ? sniffed.serviceDisplayName
         : (sniffed.isPassengerBike ? @"Green Bike" : @"Green Express");
@@ -470,7 +485,7 @@
         if (blockedNoteKw.length > 0) {
             if (outReason) {
                 *outReason = (fare > 0)
-                    ? [NSString stringWithFormat:@"%@ (%ldđ - Ghi chú cấm: '%@') -> BẤM [X]", svcLabel, (long)fare, blockedNoteKw]
+                    ? [NSString stringWithFormat:@"%@ (%ldđ%@ - Ghi chú cấm: '%@') -> BẤM [X]", svcLabel, (long)fare, discNote, blockedNoteKw]
                     : [NSString stringWithFormat:@"%@ (Ghi chú cấm: '%@') -> BẤM [X]", svcLabel, blockedNoteKw];
             }
             return OrderActionTapRejectX;
@@ -482,7 +497,7 @@
         if (config.rejectAllBike) {
             if (outReason) {
                 *outReason = (fare > 0)
-                    ? [NSString stringWithFormat:@"%@ (%ldđ - Không chở người: Hủy sạch Bike) -> BẤM [X]", svcLabel, (long)fare]
+                    ? [NSString stringWithFormat:@"%@ (%ldđ%@ - Không chở người: Hủy sạch Bike) -> BẤM [X]", svcLabel, (long)fare, discNote]
                     : [NSString stringWithFormat:@"%@ (Không chở người: Hủy sạch Bike) -> BẤM [X]", svcLabel];
             }
             return OrderActionTapRejectX;
@@ -493,19 +508,19 @@
         }
         if (fare < config.minBikePriceVND) {
             if (outReason) {
-                *outReason = [NSString stringWithFormat:@"%@ (%ldđ < %ldđ - Không chở người) -> BẤM [X]",
-                              svcLabel, (long)fare, (long)config.minBikePriceVND];
+                *outReason = [NSString stringWithFormat:@"%@ (%ldđ%@ < %ldđ - Không chở người) -> BẤM [X]",
+                              svcLabel, (long)fare, discNote, (long)config.minBikePriceVND];
             }
             return OrderActionTapRejectX;
         }
         if (!config.autoAcceptBike) {
-            if (outReason) *outReason = [NSString stringWithFormat:@"%@ (%ldđ >= %ldđ, Tự nhận đang TẮT)",
-                                         svcLabel, (long)fare, (long)config.minBikePriceVND];
+            if (outReason) *outReason = [NSString stringWithFormat:@"%@ (%ldđ%@ >= %ldđ, Tự nhận đang TẮT)",
+                                         svcLabel, (long)fare, discNote, (long)config.minBikePriceVND];
             return OrderActionSkipDisabled;
         }
         if (outReason) {
-            *outReason = [NSString stringWithFormat:@"%@ (%ldđ >= %ldđ) -> NHẬN CHUYẾN",
-                          svcLabel, (long)fare, (long)config.minBikePriceVND];
+            *outReason = [NSString stringWithFormat:@"%@ (%ldđ%@ >= %ldđ) -> NHẬN CHUYẾN",
+                          svcLabel, (long)fare, discNote, (long)config.minBikePriceVND];
         }
         return OrderActionTapAccept;
     }
@@ -517,7 +532,7 @@
     }
     if (outReason) {
         *outReason = (fare > 0)
-            ? [NSString stringWithFormat:@"%@ (%ldđ) -> NHẬN CHUYẾN", svcLabel, (long)fare]
+            ? [NSString stringWithFormat:@"%@ (%ldđ%@) -> NHẬN CHUYẾN", svcLabel, (long)fare, discNote]
             : [NSString stringWithFormat:@"%@ -> NHẬN CHUYẾN", svcLabel];
     }
     return OrderActionTapAccept;
@@ -546,7 +561,8 @@
     NSString *dTit = sniffed.dropoffShortAddress ?: (sniffed.dropoffName ?: @"");
     NSString *dSub = sniffed.dropoffFullAddress ?: dTit;
 
-    NSInteger fare = sniffed.totalPayVND;
+    NSInteger fare = resolvedOriginalFareFromSniffed(sniffed);
+    NSString *discNote = discountNoteForSniffed(sniffed);
     PreEvaluatedOrderEntry *entry = [[PreEvaluatedOrderEntry alloc] init];
     entry.orderId          = sniffed.orderId;
     entry.sniffedOrder     = sniffed;
@@ -585,7 +601,9 @@
             }
             entry.estimatedDistanceKm = eval.estimatedDistanceKm;
             entry.orderAction = (eval.decision == FoodFilterDecisionAccept) ? OrderActionTapAccept : OrderActionTapRejectX;
-            entry.orderReason = eval.reasonSummary;
+            entry.orderReason = (discNote.length > 0 && eval.reasonSummary.length > 0)
+                ? [eval.reasonSummary stringByAppendingString:discNote]
+                : eval.reasonSummary;
         }
     } else {
         NSString *nfReason = nil;
@@ -885,10 +903,12 @@
         }
     }
 
-    // If top strip OCR also read a fare, verify it matches one of the payload's fee fields (totalPay, totalFee, or baseFee)
-    if (stripFare >= 8000 && freshOrder.totalPayVND >= 8000) {
-        if (stripFare != freshOrder.totalPayVND &&
+    // If top strip OCR also read a fare, verify it matches one of the payload's fee fields (original totalFee, totalPay, or baseFee)
+    NSInteger freshOrigFare = resolvedOriginalFareFromSniffed(freshOrder);
+    if (stripFare >= 8000 && freshOrigFare >= 8000) {
+        if (stripFare != freshOrder.originalFareVND &&
             stripFare != freshOrder.totalFeeVND &&
+            stripFare != freshOrder.totalPayVND &&
             stripFare != freshOrder.baseFeeVND) {
             return nil;
         }
@@ -903,7 +923,7 @@
     res.isPassengerBike        = preEval.isPassengerBike;
     res.sniffedOrderId         = freshOrder.orderId;
     res.priceVerifiedByPayload = YES;
-    res.detectedPriceVND       = freshOrder.totalPayVND;
+    res.detectedPriceVND       = freshOrigFare;
     res.detectedServiceTitle   = joinedHeaderRaw.length > 0 ? joinedHeaderRaw : (freshOrder.serviceDisplayName ?: @"");
     res.pickupTitle            = preEval.pickupTitle;
     res.pickupSubtitle         = preEval.pickupSubtitle;
@@ -1613,8 +1633,9 @@
                 res.detectedServiceTitle = sniffed.serviceDisplayName;
                 joinedHeaderRaw          = sniffed.serviceDisplayName;
             }
-            if (sniffed.totalPayVND >= 5000) {
-                detectedFare               = sniffed.totalPayVND;
+            NSInteger sniffedOrigFare = resolvedOriginalFareFromSniffed(sniffed);
+            if (sniffedOrigFare >= 5000) {
+                detectedFare               = sniffedOrigFare;
                 res.detectedPriceVND       = detectedFare;
                 res.priceVerifiedByPayload = YES;
             }
@@ -1715,13 +1736,16 @@
                 return res;
             }
 
+            NSString *foodDiscNote = discountNoteForSniffed(sniffed);
             if (eval.decision == FoodFilterDecisionAccept) {
                 // Bottom [Nhận chuyến] button (y ~ 640pt) is NEVER covered by a top banner -> tap immediately!
                 res.orderAction = OrderActionTapAccept;
                 res.orderTargetPoint = [self computeAcceptPointWithAcceptBlock:acceptBlock
                                                                     screenSize:screenSize
                                                                         config:config];
-                res.orderReason = eval.reasonSummary;
+                res.orderReason = (foodDiscNote.length > 0 && eval.reasonSummary.length > 0)
+                    ? [eval.reasonSummary stringByAppendingString:foodDiscNote]
+                    : eval.reasonSummary;
             } else {
                 // Top-right [X] button (y ~ 52pt): if a notification banner is covering the top header bar, swipe it away first!
                 if (headerWasCoveredByBanner && retryCount < 4) {
@@ -1735,7 +1759,9 @@
                                                                  cuocPhiBlock:cuocPhiBlock
                                                                    screenSize:screenSize
                                                                        config:config];
-                res.orderReason = eval.reasonSummary;
+                res.orderReason = (foodDiscNote.length > 0 && eval.reasonSummary.length > 0)
+                    ? [eval.reasonSummary stringByAppendingString:foodDiscNote]
+                    : eval.reasonSummary;
             }
             return res;
         }
@@ -1770,6 +1796,8 @@
                 ? joinedHeaderRaw
                 : (isPassengerBikeOnScreen ? @"Green Bike" : @"Green Express");
 
+            NSString *nonFoodDiscNote = discountNoteForSniffed(sniffed);
+
             // 1. Check Express Blocked Delivery Note ("TX đến Nhà Thuốc Long Châu") ONLY on non-passenger Express orders!
             if (!isPassengerBikeOnScreen && config.expressBlockLongChau) {
                 NSString *blockedNoteKw = [self matchedBlockedExpressNoteInSniffedOrder:sniffed config:config];
@@ -1786,7 +1814,7 @@
                                                                        screenSize:screenSize
                                                                            config:config];
                     res.orderReason = (detectedFare > 0)
-                        ? [NSString stringWithFormat:@"%@ (%ldđ - Ghi chú cấm: '%@') -> BẤM [X]", svcLabel, (long)detectedFare, blockedNoteKw]
+                        ? [NSString stringWithFormat:@"%@ (%ldđ%@ - Ghi chú cấm: '%@') -> BẤM [X]", svcLabel, (long)detectedFare, nonFoodDiscNote, blockedNoteKw]
                         : [NSString stringWithFormat:@"%@ (Ghi chú cấm: '%@') -> BẤM [X]", svcLabel, blockedNoteKw];
                     return res;
                 }
@@ -1814,7 +1842,7 @@
                                                                        screenSize:screenSize
                                                                            config:config];
                     res.orderReason = (detectedFare > 0)
-                        ? [NSString stringWithFormat:@"%@ (%ldđ - Không chở người: Hủy sạch Bike) -> BẤM [X]", svcLabel, (long)detectedFare]
+                        ? [NSString stringWithFormat:@"%@ (%ldđ%@ - Không chở người: Hủy sạch Bike) -> BẤM [X]", svcLabel, (long)detectedFare, nonFoodDiscNote]
                         : [NSString stringWithFormat:@"%@ (Không chở người: Hủy sạch Bike) -> BẤM [X]", svcLabel];
                     return res;
                 }
@@ -1843,8 +1871,8 @@
                 if (detectedFare < config.minBikePriceVND) {
                     if (headerWasCoveredByBanner && retryCount < 4) {
                         res.orderAction = OrderActionHeaderCovered;
-                        res.orderReason = [NSString stringWithFormat:@"%@ (%ldđ < %ldđ) nhưng Banner đang che nút [X] -> Vuốt hất Banner trước...",
-                                           svcLabel, (long)detectedFare, (long)config.minBikePriceVND];
+                        res.orderReason = [NSString stringWithFormat:@"%@ (%ldđ%@ < %ldđ) nhưng Banner đang che nút [X] -> Vuốt hất Banner trước...",
+                                           svcLabel, (long)detectedFare, nonFoodDiscNote, (long)config.minBikePriceVND];
                         return res;
                     }
                     res.orderAction = OrderActionTapRejectX;
@@ -1852,15 +1880,15 @@
                                                                      cuocPhiBlock:cuocPhiBlock
                                                                        screenSize:screenSize
                                                                            config:config];
-                    res.orderReason = [NSString stringWithFormat:@"%@ (%ldđ < %ldđ - Không chở người) -> BẤM [X]",
-                                       svcLabel, (long)detectedFare, (long)config.minBikePriceVND];
+                    res.orderReason = [NSString stringWithFormat:@"%@ (%ldđ%@ < %ldđ - Không chở người) -> BẤM [X]",
+                                       svcLabel, (long)detectedFare, nonFoodDiscNote, (long)config.minBikePriceVND];
                     return res;
                 }
 
                 if (!config.autoAcceptBike) {
                     res.orderAction = OrderActionSkipDisabled;
-                    res.orderReason = [NSString stringWithFormat:@"%@ (%ldđ >= %ldđ, Tự nhận đang TẮT)",
-                                       svcLabel, (long)detectedFare, (long)config.minBikePriceVND];
+                    res.orderReason = [NSString stringWithFormat:@"%@ (%ldđ%@ >= %ldđ, Tự nhận đang TẮT)",
+                                       svcLabel, (long)detectedFare, nonFoodDiscNote, (long)config.minBikePriceVND];
                     return res;
                 }
 
@@ -1868,8 +1896,8 @@
                 res.orderTargetPoint = [self computeAcceptPointWithAcceptBlock:acceptBlock
                                                                     screenSize:screenSize
                                                                         config:config];
-                res.orderReason = [NSString stringWithFormat:@"%@ (%ldđ >= %ldđ) -> NHẬN CHUYẾN",
-                                   svcLabel, (long)detectedFare, (long)config.minBikePriceVND];
+                res.orderReason = [NSString stringWithFormat:@"%@ (%ldđ%@ >= %ldđ) -> NHẬN CHUYẾN",
+                                   svcLabel, (long)detectedFare, nonFoodDiscNote, (long)config.minBikePriceVND];
                 return res;
             }
 
@@ -1884,7 +1912,7 @@
                                                                 screenSize:screenSize
                                                                     config:config];
             res.orderReason = (detectedFare > 0)
-                ? [NSString stringWithFormat:@"%@ (%ldđ) -> NHẬN CHUYẾN", svcLabel, (long)detectedFare]
+                ? [NSString stringWithFormat:@"%@ (%ldđ%@) -> NHẬN CHUYẾN", svcLabel, (long)detectedFare, nonFoodDiscNote]
                 : [NSString stringWithFormat:@"%@ -> NHẬN CHUYẾN", svcLabel];
             return res;
         }

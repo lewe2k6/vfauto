@@ -409,10 +409,10 @@ int main(int argc, const char *argv[]) {
                     elapsedOfflineMs);
 
         // ---------------------------------------------------------------------
-        // TEST 11: v5.5.0 Regression Guards — Food Pause 'NGHỈ 120s' & Active Trip 'TRONG CUỐC' Pill Rendering
+        // TEST 11: v5.5.1 Regression Guards — Food Pause 'NGHỈ 120s' & Active Trip 'TRONG CUỐC' Pill Rendering
         // ---------------------------------------------------------------------
-        ASSERT_TRUE([kCurrentDaemonVersion isEqualToString:@"5.5.0"],
-                    "kCurrentDaemonVersion must be 5.5.0 (got %s)", [kCurrentDaemonVersion UTF8String]);
+        ASSERT_TRUE([kCurrentDaemonVersion isEqualToString:@"5.5.1"],
+                    "kCurrentDaemonVersion must be 5.5.1 (got %s)", [kCurrentDaemonVersion UTF8String]);
         CGImageRef imgPause = [StealthStatusPillHUD createPillBitmapWithText:@"NGHỈ 120s"
                                                                    isCompact:YES
                                                                        bgRed:0.15 bgGreen:0.10 bgBlue:0.03 bgAlpha:0.91
@@ -778,6 +778,211 @@ int main(int argc, const char *argv[]) {
                     "When rejectAllBike=YES, Green Bike Plus 85k must be rejected [X]");
         ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:expressSmallOrd config:cfg outReason:&rExpAll18] == OrderActionTapAccept,
                     "When rejectAllBike=YES, Express 18k must STILL be accepted");
+
+        // ---------------------------------------------------------------------
+        // TEST 16: v5.5.1 Pre-Discount Original Fare (fee.total_fee) vs Post-Discount (fee.total_pay)
+        // Must ALWAYS evaluate Bike / Food / Express on original fare before customer voucher,
+        // while gracefully falling back when customer applies no voucher or endpoint omits total_fee!
+        // ---------------------------------------------------------------------
+        cfg.autoAcceptBike    = YES;
+        cfg.filterBikeEnabled = YES;
+        cfg.rejectAllBike     = NO;
+        cfg.minBikePriceVND   = 50000;
+
+        // 16A: Passenger Bike 55k original with 20k voucher -> total_pay=35k, total_fee=55k -> MUST ACCEPT (55k >= 50k)!
+        NSDictionary *bikeVoucherJson = @{
+            @"id": @"01HKCAB44HEK87D5KXJCFGBMY1",
+            @"distance": @(8.20),
+            @"fee": @{
+                @"display": @"35.000đ",
+                @"total_fee": @(55000),
+                @"total_fee_display": @"55.000đ",
+                @"total_pay": @(35000),
+                @"total_pay_display": @"35.000đ",
+                @"fee_breakdown": @{
+                    @"base_fee": @(52000),
+                    @"discount": @(10.902813), // Real GSM bogus float in fee_breakdown.discount
+                    @"discount_display": @"-20.000đ"
+                }
+            },
+            @"service": @{ @"display_name": @"Green Bike", @"service_type": @"BIKE" },
+            @"path": @[
+                @{ @"type": @"PICK UP", @"short_address": @"54 Liễu Giai" },
+                @{ @"type": @"DROP OFF", @"short_address": @"458 Minh Khai" }
+            ]
+        };
+        GSMSniffedOrder *bikeVoucherOrd = [GSMOrderPayloadSniffer parseOrderFromJSONDictionary:bikeVoucherJson sourceTag:@"TestV16A"];
+        ASSERT_TRUE(bikeVoucherOrd != nil &&
+                    bikeVoucherOrd.originalFareVND == 55000 &&
+                    bikeVoucherOrd.totalFeeVND == 55000 &&
+                    bikeVoucherOrd.totalPayVND == 35000 &&
+                    bikeVoucherOrd.discountVND == 20000,
+                    "Bike voucher order must extract originalFareVND=55000, totalPayVND=35000, discountVND=20000 (got orig=%ld pay=%ld disc=%ld)",
+                    (long)bikeVoucherOrd.originalFareVND, (long)bikeVoucherOrd.totalPayVND, (long)bikeVoucherOrd.discountVND);
+        NSString *rBikeVoucher = nil;
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:bikeVoucherOrd config:cfg outReason:&rBikeVoucher] == OrderActionTapAccept,
+                    "Bike 55k original (35k after voucher) MUST ACCEPT under minBikePriceVND=50k (reason=%s)",
+                    [rBikeVoucher UTF8String]);
+
+        // 16B: Passenger Bike 52k original with 100% voucher (total_pay = 0) -> MUST ACCEPT!
+        NSDictionary *bikeFreeVoucherJson = @{
+            @"id": @"01HKCAB44HEK87D5KXJCFGBMY2",
+            @"distance": @(7.50),
+            @"fee": @{
+                @"total_fee": @(52000),
+                @"total_pay": @(0),
+                @"total_fee_display": @"52.000đ",
+                @"total_pay_display": @"0đ"
+            },
+            @"service": @{ @"display_name": @"Green Bike", @"service_type": @"BIKE" },
+            @"path": @[
+                @{ @"type": @"PICK UP", @"short_address": @"120 Xuân Thủy" },
+                @{ @"type": @"DROP OFF", @"short_address": @"15 Chùa Bộc" }
+            ]
+        };
+        GSMSniffedOrder *bikeFreeOrd = [GSMOrderPayloadSniffer parseOrderFromJSONDictionary:bikeFreeVoucherJson sourceTag:@"TestV16B"];
+        ASSERT_TRUE(bikeFreeOrd != nil && bikeFreeOrd.originalFareVND == 52000 && bikeFreeOrd.discountVND == 52000,
+                    "Bike 100%% voucher must keep originalFareVND=52000 and discountVND=52000 (got orig=%ld disc=%ld)",
+                    (long)bikeFreeOrd.originalFareVND, (long)bikeFreeOrd.discountVND);
+        NSString *rBikeFree = nil;
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:bikeFreeOrd config:cfg outReason:&rBikeFree] == OrderActionTapAccept,
+                    "Bike 52k original (0đ after 100%% voucher) MUST ACCEPT under minBikePriceVND=50k");
+
+        // 16C: Passenger Bike 24k with NO voucher (total_fee == total_pay == 24000) -> MUST REJECT [X] (< 50k), discountVND == 0
+        NSDictionary *bikeNoVoucherJson = @{
+            @"id": @"01HKCAB44HEK87D5KXJCFGBMY3",
+            @"distance": @(2.40),
+            @"fee": @{
+                @"total_fee": @(24000),
+                @"total_pay": @(24000),
+                @"fee_breakdown": @{ @"base_fee": @(24000), @"discount": @(23.58), @"discount_display": @"-0đ" }
+            },
+            @"service": @{ @"display_name": @"Green Bike", @"service_type": @"BIKE" },
+            @"path": @[
+                @{ @"type": @"PICK UP", @"short_address": @"100 Kim Mã" },
+                @{ @"type": @"DROP OFF", @"short_address": @"200 Cầu Giấy" }
+            ]
+        };
+        GSMSniffedOrder *bikeNoVoucherOrd = [GSMOrderPayloadSniffer parseOrderFromJSONDictionary:bikeNoVoucherJson sourceTag:@"TestV16C"];
+        ASSERT_TRUE(bikeNoVoucherOrd != nil && bikeNoVoucherOrd.originalFareVND == 24000 && bikeNoVoucherOrd.discountVND == 0,
+                    "Bike without voucher must have originalFareVND=24000 and discountVND=0");
+        NSString *rBikeNoVoucher = nil;
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:bikeNoVoucherOrd config:cfg outReason:&rBikeNoVoucher] == OrderActionTapRejectX,
+                    "Bike 24k without voucher MUST REJECT [X] under minBikePriceVND=50k");
+
+        // 16D: Green Food 28k original (15k after voucher, short 1.2km) -> originalFareVND=28000 -> MUST ACCEPT (>= 25k)!
+        NSDictionary *foodVoucherJson = @{
+            @"id": @"01HKCAB44HEK87D5KXJCFGBMY4",
+            @"distance": @(1.20),
+            @"fee": @{
+                @"total_fee": @(28000),
+                @"total_pay": @(15000),
+                @"fee_breakdown": @{ @"base_fee": @(28000), @"discount_display": @"-13.000đ" }
+            },
+            @"service": @{ @"display_name": @"Green Food", @"service_type": @"FOOD-DELIVERY" },
+            @"path": @[
+                @{ @"type": @"PICK UP", @"name": @"Phở Bò Gia Truyền", @"short_address": @"102 Thái Thịnh", @"address": @"102 Thái Thịnh, Đống Đa, Hà Nội" },
+                @{ @"type": @"DROP OFF", @"short_address": @"45 Thái Hà", @"address": @"45 Thái Hà, Đống Đa, Hà Nội" }
+            ]
+        };
+        GSMSniffedOrder *foodVoucherOrd = [GSMOrderPayloadSniffer parseOrderFromJSONDictionary:foodVoucherJson sourceTag:@"TestV16D"];
+        ASSERT_TRUE(foodVoucherOrd != nil && foodVoucherOrd.originalFareVND == 28000 && foodVoucherOrd.totalPayVND == 15000,
+                    "Green Food voucher must extract originalFareVND=28000, totalPayVND=15000");
+        FoodFilterEvaluation *evFoodVoucher = [foodEngine evaluateGreenFoodWithFare:foodVoucherOrd.originalFareVND
+                                                                        pickupTitle:@"Phở Bò Gia Truyền"
+                                                                     pickupSubtitle:@"102 Thái Thịnh"
+                                                                       dropoffTitle:@"45 Thái Hà"
+                                                                    dropoffSubtitle:@"Đống Đa"
+                                                                       sniffedOrder:foodVoucherOrd
+                                                                             config:cfg
+                                                                         retryCount:1];
+        ASSERT_TRUE(evFoodVoucher.decision == FoodFilterDecisionAccept,
+                    "Clean Green Food 28k original (15k after voucher) MUST ACCEPT under minFoodPriceVND=25k");
+
+        // 16E: Payload omitting total_fee but containing total_pay=32000 + total_discount=20000 -> reconstruct 52000!
+        NSDictionary *reconstructJson = @{
+            @"id": @"01HKCAB44HEK87D5KXJCFGBMY5",
+            @"distance": @(6.80),
+            @"fee_data": @{ @"total_pay": @(32000), @"total_discount": @(20000) },
+            @"service": @{ @"display_name": @"Green Bike", @"service_type": @"BIKE" },
+            @"path": @[ @{ @"type": @"PICK UP", @"short_address": @"10 Láng Hạ" } ]
+        };
+        GSMSniffedOrder *reconstructOrd = [GSMOrderPayloadSniffer parseOrderFromJSONDictionary:reconstructJson sourceTag:@"TestV16E"];
+        ASSERT_TRUE(reconstructOrd != nil && reconstructOrd.originalFareVND == 52000 && reconstructOrd.totalPayVND == 32000,
+                    "When total_fee is omitted, must reconstruct originalFareVND = total_pay + total_discount = 52000 (got %ld)",
+                    (long)reconstructOrd.originalFareVND);
+
+        // 16F: GroupOrder summing orders[] without fee_data -> sum total_fee (30k+25k=55k), NOT total_pay (20k+15k=35k)
+        NSDictionary *groupSumJson = @{
+            @"group_data": @{
+                @"id": @"01HKCAB44HEK87D5KXJCFGBMY6",
+                @"orders": @[
+                    @{ @"id": @"01HKCAB44HEK87D5KXJCFGBMY7", @"service": @{ @"display_name": @"Express 2H", @"service_type": @"EXPRESS-SAMEDAY" }, @"fee": @{ @"total_fee": @(30000), @"total_pay": @(20000) } },
+                    @{ @"id": @"01HKCAB44HEK87D5KXJCFGBMY8", @"service": @{ @"display_name": @"Express 2H", @"service_type": @"EXPRESS-SAMEDAY" }, @"fee": @{ @"total_fee": @(25000), @"total_pay": @(15000) } }
+                ]
+            }
+        };
+        GSMSniffedOrder *groupSumOrd = [GSMOrderPayloadSniffer parseOrderFromJSONDictionary:groupSumJson sourceTag:@"TestV16F"];
+        ASSERT_TRUE(groupSumOrd != nil && groupSumOrd.originalFareVND == 55000 && groupSumOrd.totalPayVND == 35000,
+                    "GroupOrder sub-order sum must compute originalFareVND=55000 and totalPayVND=35000 (got orig=%ld pay=%ld)",
+                    (long)groupSumOrd.originalFareVND, (long)groupSumOrd.totalPayVND);
+
+        // ---------------------------------------------------------------------
+        // TEST 17: v5.5.1 Express 2H (Shopee) partner_trip_id Extraction & Passive State-Transition Probe
+        // ---------------------------------------------------------------------
+        __block NSMutableArray<NSString *> *probeEvents = [NSMutableArray array];
+        [sniffer setPartnerProbeHandler:^(GSMSniffedOrder *ord) {
+            NSString *ev = [NSString stringWithFormat:@"%@|%@|%@|%@|%d",
+                            ord.orderId, ord.pickupStatus ?: @"", ord.partnerId ?: @"", ord.partnerTripId ?: @"", ord.hasPartnerTripIdKey ? 1 : 0];
+            [probeEvents addObject:ev];
+        }];
+
+        NSString *tmpPartnerWal = [NSTemporaryDirectory() stringByAppendingPathComponent:@"test_partner_probe.db-wal"];
+        // Phase A: Offer / post-accept JSON BEFORE ARRIVED (partner_trip_id key present but empty "")
+        NSString *partnerPreArrived = @"{\"group_status\":\"IN_PROCESS\",\"group_data\":{\"id\":\"01HKCAB44HEK87D5KXJCFGBMZ1\"},"
+                                      @"\"fee_data\":{\"total_fee\":42000,\"total_pay\":37000,\"total_discount\":5000},"
+                                      @"\"orders\":[{\"id\":\"01HKCAB44HEK87D5KXJCFGBMZ2\",\"status\":\"IN_PROCESS\",\"partner_id\":\"shopee\","
+                                      @"\"partner_trip_id\":\"\",\"service\":{\"display_name\":\"Express 2H\",\"service_type\":\"EXPRESS-SAMEDAY\"},"
+                                      @"\"path\":[{\"type\":\"PICK UP\",\"status\":\"CREATED\",\"short_address\":\"Kho Shopee Cầu Giấy\"}]}]}";
+        [partnerPreArrived writeToFile:tmpPartnerWal atomically:YES encoding:NSUTF8StringEncoding error:nil];
+
+        NSMutableArray<GSMSniffedOrder *> *pCands1 = [NSMutableArray array];
+        [sniffer scanFileTailAtPath:tmpPartnerWal maxAgeSec:60.0 nowEpoch:[[NSDate date] timeIntervalSince1970]
+                        targetULIDs:@[@"01HKCAB44HEK87D5KXJCFGBMZ1"] sourceTag:@"CacheWAL" intoCandidates:pCands1];
+        [sniffer flushPendingPartnerProbes];
+
+        ASSERT_TRUE(pCands1.count == 1 &&
+                    [pCands1.firstObject.partnerId isEqualToString:@"shopee"] &&
+                    pCands1.firstObject.hasPartnerTripIdKey == YES &&
+                    pCands1.firstObject.partnerTripId.length == 0 &&
+                    [pCands1.firstObject.pickupStatus isEqualToString:@"CREATED"],
+                    "Pre-ARRIVED Express 2H JSON must detect partnerId='shopee', hasPartnerTripIdKey=YES, empty partnerTripId, pickupStatus='CREATED'");
+        ASSERT_TRUE(probeEvents.count == 1 && [probeEvents.firstObject isEqualToString:@"01HKCAB44HEK87D5KXJCFGBMZ1|CREATED|shopee||1"],
+                    "Passive partner probe must fire once on CREATED pre-ARRIVED JSON (got %lu: %s)",
+                    (unsigned long)probeEvents.count, [probeEvents.firstObject UTF8String]);
+
+        // Mark order handled (simulates driver accepted the order), then append ARRIVED JSON with Shopee code!
+        [sniffer markOrderHandled:@"01HKCAB44HEK87D5KXJCFGBMZ1"];
+        NSString *partnerArrived = @"   {\"group_status\":\"IN_PROCESS\",\"group_data\":{\"id\":\"01HKCAB44HEK87D5KXJCFGBMZ1\"},"
+                                   @"\"fee_data\":{\"total_fee\":42000,\"total_pay\":37000},"
+                                   @"\"orders\":[{\"id\":\"01HKCAB44HEK87D5KXJCFGBMZ2\",\"status\":\"IN_PROCESS\",\"partner_id\":\"shopee\","
+                                   @"\"partner_trip_id\":\"SPXVN0599887766\",\"service\":{\"display_name\":\"Express 2H\",\"service_type\":\"EXPRESS-SAMEDAY\"},"
+                                   @"\"path\":[{\"type\":\"PICK UP\",\"status\":\"ARRIVED\",\"short_address\":\"Kho Shopee Cầu Giấy\"}]}]}";
+        NSString *combinedWal = [partnerPreArrived stringByAppendingString:partnerArrived];
+        [combinedWal writeToFile:tmpPartnerWal atomically:YES encoding:NSUTF8StringEncoding error:nil];
+
+        NSMutableArray<GSMSniffedOrder *> *pCands2 = [NSMutableArray array];
+        [sniffer scanFileTailAtPath:tmpPartnerWal maxAgeSec:60.0 nowEpoch:[[NSDate date] timeIntervalSince1970]
+                        targetULIDs:@[] sourceTag:@"CacheWAL" intoCandidates:pCands2];
+        [sniffer flushPendingPartnerProbes];
+        [[NSFileManager defaultManager] removeItemAtPath:tmpPartnerWal error:nil];
+        [sniffer setPartnerProbeHandler:nil];
+
+        ASSERT_TRUE(pCands2.count == 0,
+                    "Handled Express 2H order must NEVER re-enter active auto-tap candidates after ARRIVED");
+        ASSERT_TRUE(probeEvents.count == 2 && [probeEvents[1] isEqualToString:@"01HKCAB44HEK87D5KXJCFGBMZ1|ARRIVED|shopee|SPXVN0599887766|1"],
+                    "Passive partner probe MUST still log state transition CREATED->ARRIVED with SPXVN0599887766 even after order is handled (got %lu: %s)",
+                    (unsigned long)probeEvents.count, probeEvents.count >= 2 ? [probeEvents[1] UTF8String] : "(none)");
 
         printf("==> Verification Suite Complete: %d passed, %d failed.\n", gPasses, gFailures);
         return (gFailures == 0) ? 0 : 1;

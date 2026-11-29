@@ -1408,6 +1408,30 @@ static int runWorkerMain(void) {
         [[StealthStatusPillHUD sharedHUD] configureWithLogicalScreenSize:engine.logicalScreenSize
                                                                    scale:engine.screenScale];
 
+        // Passive Express/Partner Order Code Probe (0% extra CPU — logs partner_id & partner_trip_id from Cache.db-wal across offer -> post-accept -> ARRIVED)
+        [[GSMOrderPayloadSniffer sharedSniffer] setPartnerProbeHandler:^(GSMSniffedOrder *ord) {
+            if (!ord) return;
+            NSString *codeStatus = (ord.partnerTripId.length > 0)
+                ? ord.partnerTripId
+                : (ord.hasPartnerTripIdKey ? @"(KEY CÓ NHƯNG RỖNG)" : @"(KHÔNG CÓ KEY)");
+            NSString *pidStr = (ord.partnerId.length > 0) ? ord.partnerId : @"-";
+            NSString *stStr  = [NSString stringWithFormat:@"%@/%@",
+                                ord.orderStatus.length > 0 ? ord.orderStatus : @"?",
+                                ord.pickupStatus.length > 0 ? ord.pickupStatus : @"?"];
+            NSString *svcStr = ord.serviceDisplayName.length > 0
+                ? ord.serviceDisplayName
+                : (ord.serviceTypeRaw.length > 0 ? ord.serviceTypeRaw : @"Express");
+            appendDaemonLog(@"[EXP-MÃ] %@ (%@) | st=%@ | gốc=%ldđ (sau mã=%ldđ) | partner=%@ | partner_trip_id=%@",
+                            svcStr,
+                            ord.sniffSourceTag ?: @"WAL",
+                            stStr,
+                            (long)ord.originalFareVND,
+                            (long)ord.totalPayVND,
+                            pidStr,
+                            codeStatus);
+            notify_post(kNotifyStatsUpdated);
+        }];
+
         // Start 2-Phase Kernel kqueue VNODE Sniffer (0% Idle CPU, <0.2ms wakeup on vn.gsm.md.plist & Cache.db-wal):
         [[GSMOrderPayloadSniffer sharedSniffer] startRealtimeKernelMonitorWithConfigProvider:^FilterConfig *{
             return config;

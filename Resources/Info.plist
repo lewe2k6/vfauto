@@ -17,9 +17,9 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>5.5.0</string>
+    <string>5.5.1</string>
     <key>CFBundleVersion</key>
-    <string>540</string>
+    <string>551</string>
     <key>LSRequiresIPhoneOS</key>
     <true/>
     <key>MinimumOSVersion</key>

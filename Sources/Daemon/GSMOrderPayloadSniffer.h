@@ -15,10 +15,19 @@
 @property (nonatomic, assign) BOOL isGroupOrder;             // YES = MDModels.GroupOrder (Express 2H / Grouped Food)
 @property (nonatomic, copy)   NSString *serviceTypeRaw;      // e.g. "EXPRESS-ONDEMAND", "FOOD-DELIVERY", "RIDE-TAXI"
 @property (nonatomic, copy)   NSString *serviceDisplayName;  // e.g. "Green Bike", "Express", "Green Food"
-@property (nonatomic, assign) NSInteger totalPayVND;         // Exact integer VND displayed on card (fee.total_pay / total_fee)
-@property (nonatomic, assign) NSInteger totalFeeVND;         // fee.total_fee
+@property (nonatomic, assign) NSInteger originalFareVND;     // Canonical pre-discount original fare (fee.total_fee -> total_pay+discount -> total_pay -> base_fee)
+@property (nonatomic, assign) NSInteger totalFeeVND;         // fee.total_fee (pre-discount original fare)
+@property (nonatomic, assign) NSInteger totalPayVND;         // fee.total_pay (post-discount customer payment, fallback to totalFeeVND)
 @property (nonatomic, assign) NSInteger baseFeeVND;          // fee.fee_breakdown.base_fee
+@property (nonatomic, assign) NSInteger discountVND;         // Parsed voucher discount in VND (0 when no voucher applied)
 @property (nonatomic, assign) double serverDistanceKm;       // Top-level "distance" (km) from GSM backend
+
+// Express / Partner order diagnostic metadata (e.g. Shopee Express 2H partner_trip_id probe)
+@property (nonatomic, copy)   NSString *partnerId;           // partner_id (non-empty for Shopee / partner orders)
+@property (nonatomic, copy)   NSString *partnerTripId;       // partner_trip_id (Shopee order/package code if returned by server)
+@property (nonatomic, assign) BOOL hasPartnerTripIdKey;      // YES if JSON contained partner_trip_id key (even if empty/null)
+@property (nonatomic, copy)   NSString *orderStatus;         // Top-level order / group status (e.g. IN_PROCESS)
+@property (nonatomic, copy)   NSString *pickupStatus;        // PICK UP stop status (CREATED / ARRIVING / NEARED / ARRIVED)
 
 // Pickup ("PICK UP" in path[]) — 100% untruncated without "..."
 @property (nonatomic, copy)   NSString *pickupName;          // Merchant or sender name
@@ -73,6 +82,11 @@
 - (void)startRealtimeKernelMonitorWithConfigProvider:(FilterConfig *(^)(void))configProvider
                                         eventHandler:(void (^)(NSString *ambushULID, GSMSniffedOrder *preSniffedOrder))eventHandler;
 - (void)stopRealtimeKernelMonitor;
+
+// Optional passive diagnostic callback fired (deduplicated per orderId+status+code) when an Express/Group/Partner JSON
+// lands in disk cache — logs partner_id / partner_trip_id across offer -> post-accept -> ARRIVED without affecting auto-tap locks.
+- (void)setPartnerProbeHandler:(void (^)(GSMSniffedOrder *order))handler;
+- (void)flushPendingPartnerProbes;
 
 // Exposed for unit/self-test verification of JSON parsing, raw buffer extraction, delta WAL reading & ULID decoding
 + (double)decodeULIDTimestampEpoch:(NSString *)ulid;

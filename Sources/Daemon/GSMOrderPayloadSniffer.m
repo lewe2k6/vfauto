@@ -130,6 +130,12 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
 
     volatile BOOL _kqueueMonitorRunning;
     int _kqueueFd;
+
+    // Passive diagnostic probe for Express / Partner partner_trip_id visibility across offer -> post-accept -> ARRIVED
+    void (^_partnerProbeHandler)(GSMSniffedOrder *order);
+    NSMutableSet<NSString *> *_seenPartnerProbeKeys;
+    NSMutableArray<NSString *> *_seenPartnerProbeLRU;
+    NSMutableArray<GSMSniffedOrder *> *_pendingPartnerProbes;
 }
 
 + (instancetype)sharedSniffer {
@@ -156,6 +162,9 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
         _reusableFileBuf    = (uint8_t *)malloc(kMaxDiskTailReadBytes + 64);
         _kqueueMonitorRunning = NO;
         _kqueueFd           = -1;
+        _seenPartnerProbeKeys = [NSMutableSet setWithCapacity:96];
+        _seenPartnerProbeLRU  = [NSMutableArray arrayWithCapacity:96];
+        _pendingPartnerProbes = [NSMutableArray arrayWithCapacity:8];
     }
     return self;
 }
@@ -429,35 +438,92 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
         }
     }
 
-    // 2. Extract Exact Fare VND
-    NSInteger totalPay = [self extractFareIntegerFromValue:feeDict[@"total_pay"]];
-    NSInteger totalFee = [self extractFareIntegerFromValue:feeDict[@"total_fee"]];
+    // 2. Extract Exact Pre-Discount Original Fare VND (fee.total_fee FIRST, fallback to total_pay+discount -> total_pay -> base_fee)
+    // Xanh SM Driver popup ALWAYS displays fee.total_fee_display (original fare before promo voucher);
+    // fee.total_pay is the post-discount amount collected from customer (can be < total_fee or even 0 on 100% voucher).
+    // When customer does NOT apply a voucher, total_fee == total_pay (and if an endpoint omits total_fee, fallback cleanly to total_pay).
     NSDictionary *fb   = [feeDict[@"fee_breakdown"] isKindOfClass:[NSDictionary class]] ? feeDict[@"fee_breakdown"] : nil;
-    NSInteger baseFee  = [self extractFareIntegerFromValue:fb[@"base_fee"]];
+    NSInteger totalFee = [self extractFareIntegerFromValue:feeDict[@"total_fee"]];
+    if (totalFee <= 0) totalFee = [self extractFareIntegerFromValue:feeDict[@"total_fee_display"]];
+    if (totalFee <= 0) totalFee = [self extractFareIntegerFromValue:d[@"total_fee"]];
+    if (totalFee <= 0) totalFee = [self extractFareIntegerFromValue:d[@"total_fee_display"]];
+
+    NSInteger totalPay = [self extractFareIntegerFromValue:feeDict[@"total_pay"]];
     if (totalPay <= 0) totalPay = [self extractFareIntegerFromValue:feeDict[@"total_pay_display"]];
     if (totalPay <= 0) totalPay = [self extractFareIntegerFromValue:feeDict[@"display"]];
     if (totalPay <= 0) totalPay = [self extractFareIntegerFromValue:feeDict[@"driver_receive"]];
     if (totalPay <= 0) totalPay = [self extractFareIntegerFromValue:feeDict[@"amount"]];
     if (totalPay <= 0) totalPay = [self extractFareIntegerFromValue:d[@"total_pay"]];
-    if (totalFee <= 0) totalFee = [self extractFareIntegerFromValue:feeDict[@"total_fee_display"]];
+    if (totalPay <= 0) totalPay = [self extractFareIntegerFromValue:d[@"total_pay_display"]];
 
-    if (totalPay <= 0 && totalFee <= 0 && ordersArr.count > 0) {
+    NSInteger baseFee = [self extractFareIntegerFromValue:fb[@"base_fee"]];
+    if (baseFee <= 0) baseFee = [self extractFareIntegerFromValue:fb[@"base_fee_display"]];
+
+    // Parse voucher discount in VND (avoid fb[@"discount"] float percentage like 10.902813; use VND fields >= 1000)
+    NSInteger discountVND = [self extractFareIntegerFromValue:feeDict[@"total_discount"]];
+    if (discountVND <= 0) discountVND = [self extractFareIntegerFromValue:feeDict[@"total_discount_display"]];
+    if (discountVND <= 0) discountVND = [self extractFareIntegerFromValue:fb[@"discount_display"]];
+
+    if ((totalFee <= 0 || totalPay <= 0) && ordersArr.count > 0) {
+        NSInteger sumFee = 0;
         NSInteger sumPay = 0;
+        NSInteger sumDisc = 0;
         for (id subItem in ordersArr) {
             if (![subItem isKindOfClass:[NSDictionary class]]) continue;
             NSDictionary *subFee = [subItem[@"fee"] isKindOfClass:[NSDictionary class]] ? subItem[@"fee"] : nil;
+            if (!subFee) continue;
+            NSDictionary *subFB = [subFee[@"fee_breakdown"] isKindOfClass:[NSDictionary class]] ? subFee[@"fee_breakdown"] : nil;
+
+            NSInteger sf = [self extractFareIntegerFromValue:subFee[@"total_fee"]];
+            if (sf <= 0) sf = [self extractFareIntegerFromValue:subFee[@"total_fee_display"]];
             NSInteger sp = [self extractFareIntegerFromValue:subFee[@"total_pay"]];
-            if (sp <= 0) sp = [self extractFareIntegerFromValue:subFee[@"total_fee"]];
+            if (sp <= 0) sp = [self extractFareIntegerFromValue:subFee[@"total_pay_display"]];
+            NSInteger sd = [self extractFareIntegerFromValue:subFee[@"total_discount"]];
+            if (sd <= 0) sd = [self extractFareIntegerFromValue:subFee[@"total_discount_display"]];
+            if (sd <= 0) sd = [self extractFareIntegerFromValue:subFB[@"discount_display"]];
+
+            if (sf <= 0 && sp >= 1000 && sd >= 1000 && (sp + sd) <= 5000000) {
+                sf = sp + sd;
+            }
+            if (sf <= 0) sf = sp;
+            if (sp <= 0) sp = sf;
+
+            if (sf >= 1000) sumFee += sf;
             if (sp >= 1000) sumPay += sp;
+            if (sd >= 1000) sumDisc += sd;
         }
-        if (sumPay >= 5000) {
+        if (totalFee <= 0 && sumFee >= 5000) {
+            totalFee = sumFee;
+        }
+        if (totalPay <= 0 && sumPay >= 5000) {
             totalPay = sumPay;
+        }
+        if (discountVND <= 0 && sumDisc >= 1000) {
+            discountVND = sumDisc;
         }
     }
 
-    ord.totalPayVND = (totalPay >= 5000) ? totalPay : ((totalFee >= 5000) ? totalFee : baseFee);
-    ord.totalFeeVND = (totalFee >= 5000) ? totalFee : ord.totalPayVND;
-    ord.baseFeeVND  = (baseFee >= 5000)  ? baseFee  : ord.totalPayVND;
+    // If an endpoint omitted total_fee but provided total_pay + total_discount, reconstruct original pre-discount fare
+    if (totalFee <= 0 && totalPay >= 1000 && discountVND >= 1000 && (totalPay + discountVND) <= 5000000) {
+        totalFee = totalPay + discountVND;
+    }
+
+    NSInteger resolvedOriginal = (totalFee >= 5000) ? totalFee : ((totalPay >= 5000) ? totalPay : baseFee);
+    NSInteger resolvedPay      = (totalPay >= 5000) ? totalPay : resolvedOriginal;
+    ord.originalFareVND = resolvedOriginal;
+    ord.totalFeeVND     = resolvedOriginal;
+    ord.totalPayVND     = resolvedPay;
+    ord.baseFeeVND      = (baseFee >= 5000) ? baseFee : resolvedOriginal;
+
+    BOOL hasExplicitTotalPayField = (feeDict[@"total_pay"] != nil && feeDict[@"total_pay"] != [NSNull null]) ||
+                                    (feeDict[@"total_pay_display"] != nil && feeDict[@"total_pay_display"] != [NSNull null]);
+    if (discountVND >= 1000) {
+        ord.discountVND = discountVND;
+    } else if (totalFee >= 5000 && hasExplicitTotalPayField && totalFee > totalPay) {
+        ord.discountVND = totalFee - totalPay;
+    } else {
+        ord.discountVND = 0;
+    }
 
     // 3. Extract Distance (km)
     id distVal = d[@"distance"];
@@ -646,6 +712,71 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
 
     ord.allNotesCombined     = (noteParts.count > 0) ? [noteParts componentsJoinedByString:@" | "] : @"";
     ord.allAddressesCombined = (addrParts.count > 0) ? [addrParts componentsJoinedByString:@" | "] : @"";
+
+    // 4C. Extract Express / Partner Order Metadata (partner_id, partner_trip_id / package_code, orderStatus, pickupStatus)
+    // Allows verifying in live logs whether server sends Shopee partner_trip_id before ARRIVED or only after "Lấy mã đơn".
+    NSMutableArray<NSString *> *partnerIds = [NSMutableArray arrayWithCapacity:2];
+    NSMutableArray<NSString *> *partnerTripIds = [NSMutableArray arrayWithCapacity:4];
+    __block BOOL foundPartnerTripKey = NO;
+    __block NSString *foundPickupStatus = @"";
+
+    void (^inspectPartnerDict)(NSDictionary *) = ^(NSDictionary *dict) {
+        if (![dict isKindOfClass:[NSDictionary class]]) return;
+        for (NSString *pk in @[@"partner_id", @"partnerId"]) {
+            appendUniqueStr(partnerIds, dict[pk]);
+        }
+        for (NSString *tk in @[@"partner_trip_id", @"partnerTripId", @"package_code", @"packageCode"]) {
+            if (dict[tk] != nil) {
+                foundPartnerTripKey = YES;
+                appendUniqueStr(partnerTripIds, dict[tk]);
+            }
+        }
+    };
+    void (^inspectPartnerStops)(id) = ^(id maybeStops) {
+        if (![maybeStops isKindOfClass:[NSArray class]]) return;
+        for (id stopObj in (NSArray *)maybeStops) {
+            if (![stopObj isKindOfClass:[NSDictionary class]]) continue;
+            NSDictionary *sp = (NSDictionary *)stopObj;
+            inspectPartnerDict(sp);
+            if (foundPickupStatus.length == 0) {
+                NSString *spType = [sp[@"type"] isKindOfClass:[NSString class]] ? [sp[@"type"] uppercaseString] : @"";
+                NSString *spStat = [sp[@"status"] isKindOfClass:[NSString class]] ? sp[@"status"] : @"";
+                if (spStat.length > 0 && ([spType containsString:@"PICK"] || spType.length == 0)) {
+                    foundPickupStatus = spStat;
+                }
+            }
+        }
+    };
+
+    inspectPartnerDict(d);
+    if (groupDataDict) inspectPartnerDict(groupDataDict);
+    inspectPartnerStops(pathArr);
+    if (ordersArr.count > 0) {
+        for (id subObj in ordersArr) {
+            if (![subObj isKindOfClass:[NSDictionary class]]) continue;
+            NSDictionary *subOrd = (NSDictionary *)subObj;
+            inspectPartnerDict(subOrd);
+            inspectPartnerStops(subOrd[@"path"]);
+            inspectPartnerStops(subOrd[@"shuttle_path"]);
+        }
+    }
+
+    NSString *ordStat = @"";
+    if ([d[@"status"] isKindOfClass:[NSString class]] && [(NSString *)d[@"status"] length] > 0) {
+        ordStat = d[@"status"];
+    } else if ([d[@"group_status"] isKindOfClass:[NSString class]] && [(NSString *)d[@"group_status"] length] > 0) {
+        ordStat = d[@"group_status"];
+    } else if (groupDataDict && [groupDataDict[@"status"] isKindOfClass:[NSString class]] && [(NSString *)groupDataDict[@"status"] length] > 0) {
+        ordStat = groupDataDict[@"status"];
+    } else if (firstSubOrder && [firstSubOrder[@"status"] isKindOfClass:[NSString class]] && [(NSString *)firstSubOrder[@"status"] length] > 0) {
+        ordStat = firstSubOrder[@"status"];
+    }
+
+    ord.partnerId           = (partnerIds.count > 0) ? [partnerIds componentsJoinedByString:@","] : @"";
+    ord.partnerTripId       = (partnerTripIds.count > 0) ? [partnerTripIds componentsJoinedByString:@", "] : @"";
+    ord.hasPartnerTripIdKey = foundPartnerTripKey;
+    ord.orderStatus         = ordStat;
+    ord.pickupStatus        = foundPickupStatus;
 
     // 5. Extract Order Timestamp (dispatch_time / order_time / create_time / ULID 48-bit ms timestamp)
     double ts = 0.0;
@@ -959,6 +1090,61 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
 
 #pragma mark - Layer 1: Disk Cache Scanner (Cache.db-wal, Cache.db, fsCachedData)
 
+- (void)setPartnerProbeHandler:(void (^)(GSMSniffedOrder *order))handler {
+    [_lock lock];
+    _partnerProbeHandler = [handler copy];
+    [_lock unlock];
+}
+
+- (void)queuePartnerProbeLockedIfNeeded:(GSMSniffedOrder *)ord {
+    if (!ord || ord.orderId.length != 26 || !_partnerProbeHandler) return;
+    if (!ord.isExpressDelivery && !ord.isGroupOrder && ord.partnerId.length == 0 && ord.partnerTripId.length == 0) {
+        return;
+    }
+    NSString *probeKey = [NSString stringWithFormat:@"%@|%@|%@|%@|%@|%d",
+                          ord.orderId,
+                          ord.orderStatus ?: @"",
+                          ord.pickupStatus ?: @"",
+                          ord.partnerId ?: @"",
+                          ord.partnerTripId ?: @"",
+                          ord.hasPartnerTripIdKey ? 1 : 0];
+    if ([_seenPartnerProbeKeys containsObject:probeKey]) {
+        return;
+    }
+    if (_seenPartnerProbeLRU.count >= 96) {
+        NSString *oldest = _seenPartnerProbeLRU.firstObject;
+        if (oldest) {
+            [_seenPartnerProbeKeys removeObject:oldest];
+            [_seenPartnerProbeLRU removeObjectAtIndex:0];
+        }
+    }
+    [_seenPartnerProbeKeys addObject:probeKey];
+    [_seenPartnerProbeLRU addObject:probeKey];
+    if (_pendingPartnerProbes.count < 16) {
+        [_pendingPartnerProbes addObject:ord];
+    }
+}
+
+- (void)flushPendingPartnerProbes {
+    NSArray<GSMSniffedOrder *> *batch = nil;
+    void (^handler)(GSMSniffedOrder *) = nil;
+    [_lock lock];
+    if (_pendingPartnerProbes.count > 0 && _partnerProbeHandler) {
+        batch = [_pendingPartnerProbes copy];
+        [_pendingPartnerProbes removeAllObjects];
+        handler = _partnerProbeHandler;
+    } else if (_pendingPartnerProbes.count > 0) {
+        [_pendingPartnerProbes removeAllObjects];
+    }
+    [_lock unlock];
+
+    if (handler && batch.count > 0) {
+        for (GSMSniffedOrder *ord in batch) {
+            handler(ord);
+        }
+    }
+}
+
 - (void)scanRawBuffer:(const uint8_t *)buf
                length:(size_t)len
          targetULIDs:(NSArray<NSString *> *)targetULIDs
@@ -984,10 +1170,13 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
             if (!hit) break;
             size_t hitOff = (size_t)(hit - buf);
             GSMSniffedOrder *ord = [self extractOrderAroundOffset:hitOff inBuffer:buf length:len sourceTag:sourceTag];
-            if (ord && ![_handledOrderIds containsObject:ord.orderId]) {
-                [self cacheParsedOrder:ord];
-                [candidates addObject:ord];
-                break;
+            if (ord) {
+                [self queuePartnerProbeLockedIfNeeded:ord];
+                if (![_handledOrderIds containsObject:ord.orderId]) {
+                    [self cacheParsedOrder:ord];
+                    [candidates addObject:ord];
+                    break;
+                }
             }
             size_t adv = (size_t)(hit - cur) + needleLen;
             cur += adv;
@@ -995,16 +1184,17 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
         }
     }
 
-    // 1B. Also scan for any recent JSON containing "fee_breakdown", "service_type", "shuttle_path", or "fee_data" (in case plist hasn't flushed ULID yet)
-    static const char *kAnchors[4] = {
+    // 1B. Also scan for any recent JSON containing "fee_breakdown", "service_type", "shuttle_path", "fee_data", or "partner_trip_id"
+    static const char *kAnchors[5] = {
         "\"fee_breakdown\"",
         "\"service_type\"",
         "\"shuttle_path\"",
-        "\"fee_data\""
+        "\"fee_data\"",
+        "\"partner_trip_id\""
     };
-    static const size_t kAnchorLens[4] = { 15, 14, 14, 10 };
+    static const size_t kAnchorLens[5] = { 15, 14, 14, 10, 17 };
 
-    for (int a = 0; a < 4; a++) {
+    for (int a = 0; a < 5; a++) {
         const char *needle = kAnchors[a];
         size_t needleLen   = kAnchorLens[a];
         const uint8_t *cur = buf;
@@ -1017,17 +1207,20 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
             hitsChecked++;
             size_t hitOff = (size_t)(hit - buf);
             GSMSniffedOrder *ord = [self extractOrderAroundOffset:hitOff inBuffer:buf length:len sourceTag:sourceTag];
-            if (ord && ![_handledOrderIds containsObject:ord.orderId]) {
-                [self cacheParsedOrder:ord];
-                BOOL exists = NO;
-                for (GSMSniffedOrder * existing in candidates) {
-                    if ([existing.orderId isEqualToString:ord.orderId]) {
-                        exists = YES;
-                        break;
+            if (ord) {
+                [self queuePartnerProbeLockedIfNeeded:ord];
+                if (![_handledOrderIds containsObject:ord.orderId]) {
+                    [self cacheParsedOrder:ord];
+                    BOOL exists = NO;
+                    for (GSMSniffedOrder * existing in candidates) {
+                        if ([existing.orderId isEqualToString:ord.orderId]) {
+                            exists = YES;
+                            break;
+                        }
                     }
-                }
-                if (!exists) {
-                    [candidates addObject:ord];
+                    if (!exists) {
+                        [candidates addObject:ord];
+                    }
                 }
             }
             size_t adv = (size_t)(hit - cur) + needleLen;
@@ -1553,6 +1746,7 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
         return nil;
     } @finally {
         [_lock unlock];
+        [self flushPendingPartnerProbes];
     }
 }
 
@@ -1748,6 +1942,8 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
                     [self->_lock unlock];
                 }
 
+                [self flushPendingPartnerProbes];
+
                 if (ambushToFire || orderToFire) {
                     evtCopy(ambushToFire, orderToFire);
                 }
@@ -1897,10 +2093,12 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
         return NO;
     }
 
-    // 3C. Price coherence check
-    if (ocrPriceVND >= 8000 && cand.totalPayVND >= 8000) {
-        BOOL exactPriceMatch = (ocrPriceVND == cand.totalPayVND ||
+    // 3C. Price coherence check (accepts original total_fee, discounted total_pay, or base_fee)
+    NSInteger candPrimaryFare = (cand.originalFareVND >= 5000) ? cand.originalFareVND : cand.totalPayVND;
+    if (ocrPriceVND >= 8000 && candPrimaryFare >= 8000) {
+        BOOL exactPriceMatch = (ocrPriceVND == cand.originalFareVND ||
                                 ocrPriceVND == cand.totalFeeVND ||
+                                ocrPriceVND == cand.totalPayVND ||
                                 ocrPriceVND == cand.baseFeeVND);
         if (!exactPriceMatch) {
             // Only allow payload price to override OCR price if pickup/dropoff text is ALREADY confirmed matching on screen
@@ -1999,6 +2197,7 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
         return nil;
     } @finally {
         [_lock unlock];
+        [self flushPendingPartnerProbes];
     }
 }
 
