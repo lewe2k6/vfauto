@@ -989,9 +989,11 @@ int main(int argc, const char *argv[]) {
         // Ensures Express 2H / SameDay / Combo / Shopee is NEVER misclassified as Green Food
         // even with placeholder food_detail:{}, orange box icon, "Quần áo" shop pickup, or "điểm giao" label.
         // ---------------------------------------------------------------------
-        cfg.rejectAllFood = YES;
-        cfg.rejectBikeEnabled = YES;
-        cfg.minBikePriceVND = 50000;
+        cfg.autoAcceptBike    = YES;
+        cfg.rejectAllFood     = YES;
+        cfg.filterBikeEnabled = YES;
+        cfg.rejectAllBike     = YES;
+        cfg.minBikePriceVND   = 50000;
 
         // 18A: Express 2H Shopee Combo 111k GroupOrder with empty placeholder food_detail: {"id":""}
         NSDictionary *shopeeCombo111k = @{
@@ -1087,8 +1089,9 @@ int main(int argc, const char *argv[]) {
                         "In-trip stop header '%s' MUST match NonFood=NO and Food=NO (got nf=%d fd=%d)", [hdr UTF8String], nf, fd);
         }
 
-        cfg.rejectAllFood = NO;
-        cfg.rejectBikeEnabled = NO;
+        cfg.rejectAllFood     = NO;
+        cfg.filterBikeEnabled = NO;
+        cfg.rejectAllBike     = NO;
 
         printf("==> Verification Suite Complete: %d passed, %d failed.\n", gPasses, gFailures);
         return (gFailures == 0) ? 0 : 1;
