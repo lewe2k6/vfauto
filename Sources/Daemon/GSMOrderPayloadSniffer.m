@@ -321,7 +321,7 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
         else if ([groupDataDict[@"fee_data"] isKindOfClass:[NSDictionary class]]) feeDict = groupDataDict[@"fee_data"];
         else if ([groupDataDict[@"feeData"] isKindOfClass:[NSDictionary class]]) feeDict = groupDataDict[@"feeData"];
     }
-    if (!feeDict && firstSubOrder && [firstSubOrder[@"fee"] isKindOfClass:[NSDictionary class]]) {
+    if (!feeDict && ordersArr.count == 1 && firstSubOrder && [firstSubOrder[@"fee"] isKindOfClass:[NSDictionary class]]) {
         feeDict = firstSubOrder[@"fee"];
     }
 
