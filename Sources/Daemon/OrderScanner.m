@@ -53,7 +53,6 @@
     NSRegularExpression *_bareThousandsRegex;
     NSRegularExpression *_nonFoodHeaderRegex;
     NSRegularExpression *_foodHeaderRegex;
-    NSRegularExpression *_foodPickupHintRegex;
     NSLock *_preEvalLock;
     NSMutableDictionary<NSString *, PreEvaluatedOrderEntry *> *_preEvalCache;
     NSMutableArray<NSString *> *_preEvalLRU;
@@ -95,13 +94,9 @@
                                                                      options:0
                                                                        error:nil];
         _nonFoodHeaderRegex = [NSRegularExpression regularExpressionWithPattern:
-            @"\\b(green\\s*bike|greenbike|xanh\\s*sm\\s*bike|xanh\\s*bike|sm\\s*bike|bike\\s*plus|bike|b1ke|blke|tiet\\s*kiem|tietkiem|uu\\s*tien|uutien|cho\\s*khach|xe\\s*may|green\\s*express|greenexpress|xanh\\s*express|sm\\s*express|express|expres|expre|1h|2h|4h|sieu\\s*toc|sieutoc|giao\\s*hang|giaohang|gui\\s*hang|guihang|dong\\s*gia|donggia|don\\s*ghep|donghep|chuyen\\s*ghep|chuyenghep|green\\s*car|greencar|taxi)\\b"
+            @"\\b(green\\s*bike|greenbike|xanh\\s*sm\\s*bike|xanh\\s*bike|sm\\s*bike|bike\\s*plus|bike|b1ke|blke|tiet\\s*kiem|tietkiem|uu\\s*tien|uutien|cho\\s*khach|xe\\s*may|green\\s*express|greenexpress|xanh\\s*express|sm\\s*express|express|expres|expre|sameday|same\\s*day|trong\\s*ngay|1\\s*h|2\\s*h|4\\s*h|sieu\\s*toc|sieutoc|hoa\\s*toc|hoatoc|giao\\s*nhanh|giaonhanh|giao\\s*hang|giaohang|gui\\s*hang|guihang|chuyen\\s*phat|chuyenphat|dong\\s*gia|donggia|don\\s*ghep|donghep|ghep\\s*don|ghepdon|gom\\s*don|gomdon|chuyen\\s*ghep|chuyenghep|combo|shopee|spx|green\\s*car|greencar|taxi)\\b|(?:express|expres|expre|giao|xanh|nhanh|combo|sm)[\\s\\-]*[124]h"
                                                                         options:0
                                                                           error:nil];
-        _foodPickupHintRegex = [NSRegularExpression regularExpressionWithPattern:
-            @"\\b(bun\\s+|pho\\s+|com\\s+|tra\\s+sua|tra\\s+chanh|tra\\s+dao|ca\\s+phe|cafe|coffee|quan\\s+|nha\\s+hang|bep\\s+|tiem\\s+|banh\\s+mi|banh\\s+cuon|banh\\s+ga|banh\\s+trang|lau\\s+|nuong\\s+|ga\\s+ran|chao\\s+|mien\\s+|mi\\s+cay|mi\\s+tron|xoi\\s+|che\\s+|pizza|burger|chicken|mixue|highlands|starbucks|kfc|lotteria|jollibee|mcdonald|phuc\\s+long|phe\\s+la|katinat|gong\\s+cha|tocotoco|dookki|haidilao|gogi|manwah|kichi|marukame)\\b"
-                                                                         options:0
-                                                                           error:nil];
     }
     return self;
 }
@@ -182,18 +177,39 @@
 
 - (BOOL)headerNormMatchesNonFoodService:(NSString *)hNorm {
     if (!hNorm || hNorm.length == 0 || !_nonFoodHeaderRegex) return NO;
-    // Guard against in-trip collapsible header "Điểm giao hàng v Mở rộng" / "Điểm nhận hàng v Mở rộng" matching "giao hang"
-    if ([hNorm containsString:@"diem giao"] ||
-        [hNorm containsString:@"diemgiao"] ||
-        [hNorm containsString:@"diem nhan"] ||
-        [hNorm containsString:@"diemnhan"] ||
-        [hNorm containsString:@"diem don"] ||
-        [hNorm containsString:@"diem den"] ||
-        [hNorm containsString:@"mo rong"] ||
+    // Guard against in-trip collapsible header "Điểm giao hàng v Mở rộng" / "Điểm nhận hàng v Mở rộng" matching "giao hang",
+    // WITHOUT letting a SameDay combo subtitle ("1 điểm nhận • 4 điểm giao") cancel an explicit service header ("Express 2H")!
+    if ([hNorm containsString:@"mo rong"] ||
         [hNorm containsString:@"morong"] ||
         [hNorm containsString:@"thu gon"] ||
         [hNorm containsString:@"thugon"]) {
         return NO;
+    }
+    BOOL hasStopLabelNoise = ([hNorm containsString:@"diem giao"] ||
+                              [hNorm containsString:@"diemgiao"] ||
+                              [hNorm containsString:@"diem nhan"] ||
+                              [hNorm containsString:@"diemnhan"] ||
+                              [hNorm containsString:@"diem don"] ||
+                              [hNorm containsString:@"diem den"]);
+    if (hasStopLabelNoise) {
+        BOOL hasStrongServiceToken = ([hNorm containsString:@"express"] ||
+                                      [hNorm containsString:@"expres"] ||
+                                      [hNorm containsString:@"expre"] ||
+                                      [hNorm containsString:@"2h"] ||
+                                      [hNorm containsString:@"1h"] ||
+                                      [hNorm containsString:@"4h"] ||
+                                      [hNorm containsString:@"sieu toc"] ||
+                                      [hNorm containsString:@"hoa toc"] ||
+                                      [hNorm containsString:@"trong ngay"] ||
+                                      [hNorm containsString:@"sameday"] ||
+                                      [hNorm containsString:@"combo"] ||
+                                      [hNorm containsString:@"shopee"] ||
+                                      [hNorm containsString:@"bike"] ||
+                                      [hNorm containsString:@"taxi"] ||
+                                      [hNorm containsString:@"car"]);
+        if (!hasStrongServiceToken) {
+            return NO;
+        }
     }
     return ([_nonFoodHeaderRegex firstMatchInString:hNorm options:0 range:NSMakeRange(0, hNorm.length)] != nil);
 }
@@ -203,17 +219,32 @@
     return ([hNorm containsString:@"express"] ||
             [hNorm containsString:@"expres"] ||
             [hNorm containsString:@"expre"] ||
+            [hNorm containsString:@"sameday"] ||
+            [hNorm containsString:@"same day"] ||
+            [hNorm containsString:@"trong ngay"] ||
             [hNorm containsString:@"giao hang"] ||
             [hNorm containsString:@"giaohang"] ||
+            [hNorm containsString:@"giao nhanh"] ||
+            [hNorm containsString:@"giaonhanh"] ||
             [hNorm containsString:@"gui hang"] ||
             [hNorm containsString:@"guihang"] ||
+            [hNorm containsString:@"chuyen phat"] ||
             [hNorm containsString:@"sieu toc"] ||
             [hNorm containsString:@"sieutoc"] ||
+            [hNorm containsString:@"hoa toc"] ||
+            [hNorm containsString:@"hoatoc"] ||
             [hNorm containsString:@"1h"] ||
             [hNorm containsString:@"2h"] ||
             [hNorm containsString:@"4h"] ||
+            [hNorm containsString:@"combo"] ||
+            [hNorm containsString:@"shopee"] ||
+            [hNorm containsString:@"spx"] ||
             [hNorm containsString:@"don ghep"] ||
             [hNorm containsString:@"donghep"] ||
+            [hNorm containsString:@"ghep don"] ||
+            [hNorm containsString:@"ghepdon"] ||
+            [hNorm containsString:@"gom don"] ||
+            [hNorm containsString:@"gomdon"] ||
             [hNorm containsString:@"chuyen ghep"] ||
             [hNorm containsString:@"chuyenghep"] ||
             [hNorm containsString:@"dong gia"] ||
@@ -583,7 +614,8 @@ static inline NSString *discountNoteForSniffed(GSMSniffedOrder *s) {
     if (sniffed.isGreenFood) {
         if (config.rejectAllFood) {
             entry.orderAction = OrderActionTapRejectX;
-            entry.orderReason = @"Green Food (Chế độ Hủy sạch Food) -> BẤM [X]";
+            NSString *foodTag = sniffed.serviceDisplayName.length > 0 ? sniffed.serviceDisplayName : @"Food";
+            entry.orderReason = [NSString stringWithFormat:@"Green Food [%@] (Chế độ Hủy sạch Food) -> BẤM [X]", foodTag];
         } else if (fare <= 0) {
             // Require valid fare to pre-evaluate Food
             return nil;
@@ -673,11 +705,13 @@ static inline NSString *discountNoteForSniffed(GSMSniffedOrder *s) {
     }
 
     // LOCK 4 (Chromatic Service Icon Lock at (18..54, 34..70)):
-    // Never allow a Food payload if the screen icon is pure Cool Cyan (Bike/Express), or vice-versa!
+    // Cool Cyan icon is strictly Passenger Ride/Bike (never Green Food).
+    // IMPORTANT: Express / Express 2H / Shopee parcel box icon is ORANGE/BROWN (triggers headerIconWarmFood == YES),
+    // so NEVER reject freshOrder.isExpressDelivery when headerIconWarmFood == YES — only guard Passenger Bike!
     if (freshOrder.isGreenFood && headerIconCoolRide) {
         return nil;
     }
-    if (freshOrder.isBikeOrExpress && headerIconWarmFood) {
+    if (freshOrder.isPassengerBike && headerIconWarmFood) {
         return nil;
     }
 
@@ -783,13 +817,20 @@ static inline NSString *discountNoteForSniffed(GSMSniffedOrder *s) {
         NSString *t = b.normText;
 
         // Hard guard: reject immediately if any Active Trip, Lobby, or Collapsible Stop header appears in either strip!
-        if ([t containsString:@"mo nhan chuyen"] ||
+        // Note: SameDay/Express 2H Combo popups show "1 điểm nhận • 4 điểm giao" BELOW the header (y ~ 95..155pt),
+        // so only hard-reject bare stop labels ("diem giao"/"diem nhan"/"diem don"/"diem den") when they occupy the
+        // in-trip top navigation bar (y < 85pt) without an actual service title.
+        BOOL isTopBarStopLabel = (b.uiCenter.y < 85.0 &&
+                                  ![self headerNormMatchesNonFoodService:t] &&
+                                  ![self headerNormMatchesFood:t] &&
+                                  ([t containsString:@"diem giao"] ||
+                                   [t containsString:@"diem nhan"] ||
+                                   [t containsString:@"diem don"] ||
+                                   [t containsString:@"diem den"]));
+        if (isTopBarStopLabel ||
+            [t containsString:@"mo nhan chuyen"] ||
             [t containsString:@"dang truc tuyen"] ||
             [t containsString:@"xac nhan hoan thanh"] ||
-            [t containsString:@"diem giao"] ||
-            [t containsString:@"diem nhan"] ||
-            [t containsString:@"diem don"] ||
-            [t containsString:@"diem den"] ||
             [t containsString:@"mo rong"] ||
             [t containsString:@"thu gon"] ||
             [t containsString:@"da den diem"] ||
@@ -807,7 +848,11 @@ static inline NSString *discountNoteForSniffed(GSMSniffedOrder *s) {
         }
 
         if (!cuocPhiBlock && b.uiCenter.y < topStripMaxUIY) {
-            if ([t containsString:@"cuoc phi"] || [t containsString:@"cuocphi"]) {
+            if ([t containsString:@"cuoc phi"] ||
+                [t containsString:@"cuocphi"] ||
+                [t containsString:@"tong cuoc"] ||
+                [t containsString:@"phi giao"] ||
+                [t containsString:@"tong thu nhap"]) {
                 cuocPhiBlock = b;
             }
         }
@@ -887,13 +932,28 @@ static inline NSString *discountNoteForSniffed(GSMSniffedOrder *s) {
 
     NSString *joinedHeaderNorm = [headerNormParts componentsJoinedByString:@" "];
     NSString *joinedHeaderRaw  = [headerRawParts componentsJoinedByString:@" "];
-    BOOL isStripHeaderFood     = [self headerNormMatchesFood:joinedHeaderNorm];
-    BOOL isStripHeaderNonFood  = (!isStripHeaderFood && [self headerNormMatchesNonFoodService:joinedHeaderNorm]);
+    BOOL isStripHeaderNonFood  = [self headerNormMatchesNonFoodService:joinedHeaderNorm];
+    BOOL isStripHeaderFood     = (!isStripHeaderNonFood && [self headerNormMatchesFood:joinedHeaderNorm]);
+    for (OCRTextBlock *hb in headerBlocks) {
+        if (!isStripHeaderNonFood && [self headerNormMatchesNonFoodService:hb.normText]) {
+            isStripHeaderNonFood = YES;
+            isStripHeaderFood    = NO;
+        } else if (!isStripHeaderNonFood && !isStripHeaderFood && [self headerNormMatchesFood:hb.normText]) {
+            isStripHeaderFood = YES;
+        }
+    }
 
-    // Require positive top-card header evidence ("Green Food"/"Bike"/"Express" OR "Cước phí" + matching chromatic icon)
+    // Require positive top-card header evidence:
+    // - Green Food MUST have explicit Food text in top strip (NEVER trust orange icon pixels alone — Express 2H box icon is orange!)
+    // - Express Delivery accepts explicit NonFood header OR fee header (while !isStripHeaderFood), because Express icon is orange
+    // - Passenger Bike accepts explicit NonFood header OR Cool Cyan icon + fee header
     if (freshOrder.isGreenFood) {
-        if (isStripHeaderNonFood) return nil;
-        if (!isStripHeaderFood && !(headerIconWarmFood && cuocPhiBlock != nil)) {
+        if (isStripHeaderNonFood || !isStripHeaderFood) {
+            return nil;
+        }
+    } else if (freshOrder.isExpressDelivery) {
+        if (isStripHeaderFood) return nil;
+        if (!isStripHeaderNonFood && cuocPhiBlock == nil) {
             return nil;
         }
     } else if (freshOrder.isBikeOrExpress) {
@@ -1285,9 +1345,13 @@ static inline NSString *discountNoteForSniffed(GSMSniffedOrder *s) {
             if ([t containsString:@"goi dien"]) hasGoiDienBtn = YES;
         }
 
-        // Order Popup core markers
+        // Order Popup core markers (includes SameDay / Express 2H combo "Tổng cước phí" / "Phí giao hàng")
         if (!cuocPhiBlock && b.uiCenter.y < screenSize.height * 0.48) {
-            if ([t containsString:@"cuoc phi"] || [t containsString:@"cuocphi"]) {
+            if ([t containsString:@"cuoc phi"] ||
+                [t containsString:@"cuocphi"] ||
+                [t containsString:@"tong cuoc"] ||
+                [t containsString:@"phi giao"] ||
+                [t containsString:@"tong thu nhap"]) {
                 cuocPhiBlock = b;
             }
         }
@@ -1418,13 +1482,14 @@ static inline NSString *discountNoteForSniffed(GSMSniffedOrder *s) {
                              res.hasBlockingBottomSheet ||
                              (!acceptBlock && hasLobbyCardTxt));
 
-    // 4. Inspect Service Header Bar ROI (adaptive window strictly above 'Cước phí' so mid-sheet / bonus cards work cleanly)
+    // 4. Inspect Service Header Bar ROI (adaptive window strictly above 'Cước phí' so mid-sheet / bonus cards work cleanly;
+    // when cuocPhiBlock == nil, cap strictly to y <= 96pt so route lines "Điểm nhận / Điểm giao" never pollute headerBlocks!)
     CGFloat headerMinY = cuocPhiBlock
         ? MAX(20.0, cuocPhiBlock.uiCenter.y - 92.0)
         : 20.0;
     CGFloat headerMaxY = cuocPhiBlock
         ? MAX(68.0, cuocPhiBlock.uiCenter.y - 10.0)
-        : (screenSize.height * 0.21);
+        : MIN(96.0, screenSize.height * 0.16);
 
     NSMutableArray<OCRTextBlock *> *headerBlocks = [NSMutableArray array];
     for (OCRTextBlock *b in blocks) {
@@ -1442,32 +1507,39 @@ static inline NSString *discountNoteForSniffed(GSMSniffedOrder *s) {
     NSMutableArray<NSString *> *headerNormParts = [NSMutableArray array];
     NSMutableArray<NSString *> *headerRawParts  = [NSMutableArray array];
     OCRTextBlock *foodAnchorBlk = nil;
+    BOOL isHeaderNonFood = NO;
+    BOOL isHeaderFood    = NO;
     for (OCRTextBlock *hb in headerBlocks) {
         [headerNormParts addObject:hb.normText];
         [headerRawParts addObject:hb.rawText];
+        BOOL blkNonFood = [self headerNormMatchesNonFoodService:hb.normText];
+        BOOL blkFood    = (!blkNonFood && [self headerNormMatchesFood:hb.normText]);
+        if (blkNonFood) {
+            isHeaderNonFood = YES;
+            isHeaderFood    = NO;
+        } else if (blkFood && !isHeaderNonFood) {
+            isHeaderFood = YES;
+        }
         // ONLY latch foodAnchorBlk onto actual recognized Xanh SM service header tokens ("Green Food", "Express", "Siêu tốc", etc.).
         // NEVER fall back to arbitrary unmatched headerBlocks, otherwise a Zalo/SMS notification banner covering y=20..80pt
         // would set foodAnchorBlk != nil and defeat headerWasCoveredByBanner!
-        if (!foodAnchorBlk &&
-            ([self headerNormMatchesFood:hb.normText] ||
-             [self headerNormMatchesNonFoodService:hb.normText])) {
+        if (!foodAnchorBlk && (blkFood || blkNonFood)) {
             foodAnchorBlk = hb;
         }
     }
     NSString *joinedHeaderNorm = [headerNormParts componentsJoinedByString:@" "];
     NSString *joinedHeaderRaw  = [headerRawParts componentsJoinedByString:@" "];
 
-    BOOL isHeaderFood    = [self headerNormMatchesFood:joinedHeaderNorm];
-    BOOL isHeaderNonFood = (!isHeaderFood && [self headerNormMatchesNonFoodService:joinedHeaderNorm]);
-
-    // Fuse top-left service icon color sensor when header bar is uncovered at y~52pt:
-    if (!isHeaderFood && !isHeaderNonFood && hasTopWhiteHeader) {
-        if (headerIconWarmFood && !hasPassengerRoute) {
-            isHeaderFood = YES;
-        } else if (headerIconCoolRide) {
-            isHeaderNonFood = YES;
-        }
+    if (!isHeaderNonFood && [self headerNormMatchesNonFoodService:joinedHeaderNorm]) {
+        isHeaderNonFood = YES;
+        isHeaderFood    = NO;
     }
+    if (!isHeaderNonFood && !isHeaderFood && [self headerNormMatchesFood:joinedHeaderNorm]) {
+        isHeaderFood = YES;
+    }
+    // IMPORTANT: NEVER infer isHeaderFood = YES from headerIconWarmFood (orange pixels)!
+    // Express / Express 2H / Shopee parcel box icon is ALSO orange/brown, so orange pixels MUST NOT trigger Food / rejectAllFood!
+    // Only explicit OCR Food text OR verified GSM JSON payload (FOOD-DELIVERY) may ever classify an order as Green Food.
 
     // 5. Banner-tolerant Order Popup check:
     // Bottom 'Nhận chuyến' + ANY body/header confirmation marker
@@ -1622,12 +1694,12 @@ static inline NSString *discountNoteForSniffed(GSMSniffedOrder *s) {
 
         if (sniffed) {
             res.sniffedOrderId = sniffed.orderId;
-            if (!isHeaderFood && !isHeaderNonFood) {
-                if (sniffed.isGreenFood) {
-                    isHeaderFood = YES;
-                } else if (sniffed.isBikeOrExpress) {
-                    isHeaderNonFood = YES;
-                }
+            // Authoritative GSM server JSON classification: Express/Bike payload ALWAYS protects against accidental Food reject!
+            if (sniffed.isBikeOrExpress) {
+                isHeaderNonFood = YES;
+                isHeaderFood    = NO;
+            } else if (!isHeaderNonFood && sniffed.isGreenFood) {
+                isHeaderFood = YES;
             }
             if (res.detectedServiceTitle.length == 0 && sniffed.serviceDisplayName.length > 0) {
                 res.detectedServiceTitle = sniffed.serviceDisplayName;
@@ -1661,16 +1733,10 @@ static inline NSString *discountNoteForSniffed(GSMSniffedOrder *s) {
             }
         }
 
-        // If top header text was covered by a persistent banner even after swipe, check if Pickup Title is clearly a Food restaurant:
-        if (!isHeaderFood && !isHeaderNonFood && !hasPassengerRoute && retryCount >= 3) {
-            NSString *normPickCheck = NormalizeVNText(pTit ?: @"");
-            if (normPickCheck.length >= 4 && _foodPickupHintRegex &&
-                [_foodPickupHintRegex firstMatchInString:normPickCheck options:0 range:NSMakeRange(0, normPickCheck.length)] != nil) {
-                isHeaderFood = YES;
-            } else if (hasTopWhiteHeader && !headerIconWarmFood) {
-                // Header bar at y=52pt is 100% uncovered white (no banner!), icon is NOT warm food, and title is NOT Food -> new non-food service!
-                isHeaderNonFood = YES;
-            }
+        // Cool Cyan icon on uncovered header is strictly Ride/Bike (never Food);
+        // NEVER infer Food from pickup shop name regex ("Quần áo" -> "quan " false positive on Shopee Express!) or orange icon pixels!
+        if (!isHeaderFood && !isHeaderNonFood && hasTopWhiteHeader && headerIconCoolRide) {
+            isHeaderNonFood = YES;
         }
 
         // --- BRANCH A: CONFIRMED GREEN FOOD (2-Gate Hanoi Filter: TTTM/Chain Blacklist + Price OR >3km) ---
@@ -1695,7 +1761,10 @@ static inline NSString *discountNoteForSniffed(GSMSniffedOrder *s) {
                                                                  cuocPhiBlock:cuocPhiBlock
                                                                    screenSize:screenSize
                                                                        config:config];
-                res.orderReason = @"Green Food (Chế độ Hủy sạch Food) -> BẤM [X]";
+                NSString *foodTag = res.detectedServiceTitle.length > 0
+                    ? res.detectedServiceTitle
+                    : (sniffed.serviceDisplayName.length > 0 ? sniffed.serviceDisplayName : @"Food");
+                res.orderReason = [NSString stringWithFormat:@"Green Food [%@] (Chế độ Hủy sạch Food) -> BẤM [X]", foodTag];
                 return res;
             }
 

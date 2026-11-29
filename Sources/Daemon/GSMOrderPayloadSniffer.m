@@ -339,7 +339,7 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
     // 1. Classify Service Type (Bike / Express vs Green Food)
     // CRITICAL: Check service.service_type & service.display_name FIRST!
     // (In Express orders, express_detail.package_types can contain {"id":"food","title":"Thức ăn"},
-    // which is still an EXPRESS-ONDEMAND order, NOT a Green Food restaurant order!)
+    // and Express SameDay / 2H Shopee combos can have placeholder empty food_detail objects — NEVER misclassify Express as Food!)
     NSString *svcTypeRaw = [serviceDict[@"service_type"] isKindOfClass:[NSString class]] ? serviceDict[@"service_type"] : @"";
     NSString *svcDispRaw = [serviceDict[@"display_name"] isKindOfClass:[NSString class]] ? serviceDict[@"display_name"] : @"";
     if (svcTypeRaw.length == 0 && [d[@"service_type"] isKindOfClass:[NSString class]]) {
@@ -351,25 +351,58 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
     if (svcDispRaw.length == 0 && groupDataDict && [groupDataDict[@"display_name"] isKindOfClass:[NSString class]]) {
         svcDispRaw = groupDataDict[@"display_name"];
     }
+    // Scan all sub-orders in GroupOrder if top-level/firstSubOrder omitted service_type or display_name
+    if ((svcTypeRaw.length == 0 || svcDispRaw.length == 0) && ordersArr.count > 0) {
+        for (id subObj in ordersArr) {
+            if (![subObj isKindOfClass:[NSDictionary class]]) continue;
+            NSDictionary *subSvc = [subObj[@"service"] isKindOfClass:[NSDictionary class]] ? subObj[@"service"] : nil;
+            if (svcTypeRaw.length == 0 && [subSvc[@"service_type"] isKindOfClass:[NSString class]] && [(NSString *)subSvc[@"service_type"] length] > 0) {
+                svcTypeRaw = subSvc[@"service_type"];
+            }
+            if (svcDispRaw.length == 0 && [subSvc[@"display_name"] isKindOfClass:[NSString class]] && [(NSString *)subSvc[@"display_name"] length] > 0) {
+                svcDispRaw = subSvc[@"display_name"];
+            }
+            if (svcTypeRaw.length > 0 && svcDispRaw.length > 0) break;
+        }
+    }
     ord.serviceTypeRaw     = svcTypeRaw;
     ord.serviceDisplayName = svcDispRaw;
 
     NSString *normType = NormalizeVNText(svcTypeRaw);
     NSString *normDisp = NormalizeVNText(svcDispRaw);
 
-    BOOL hasExpressDetailObj = ([d[@"express_detail"] isKindOfClass:[NSDictionary class]] && [(NSDictionary *)d[@"express_detail"] count] > 0) ||
-                               (firstSubOrder && [firstSubOrder[@"express_detail"] isKindOfClass:[NSDictionary class]] && [(NSDictionary *)firstSubOrder[@"express_detail"] count] > 0);
+    BOOL hasExpressDetailObj = ([d[@"express_detail"] isKindOfClass:[NSDictionary class]] && [(NSDictionary *)d[@"express_detail"] count] > 0);
+    if (!hasExpressDetailObj && ordersArr.count > 0) {
+        for (id subObj in ordersArr) {
+            if ([subObj isKindOfClass:[NSDictionary class]] &&
+                [subObj[@"express_detail"] isKindOfClass:[NSDictionary class]] &&
+                [(NSDictionary *)subObj[@"express_detail"] count] > 0) {
+                hasExpressDetailObj = YES;
+                break;
+            }
+        }
+    }
 
     BOOL explicitExpress = ([normType containsString:@"express"] ||
+                            [normType containsString:@"sameday"] ||
+                            [normType containsString:@"same day"] ||
                             [normType containsString:@"truck"] ||
                             ([normType containsString:@"delivery"] && ![normType containsString:@"food"]) ||
                             [normDisp containsString:@"express"] ||
+                            [normDisp containsString:@"sameday"] ||
+                            [normDisp containsString:@"same day"] ||
+                            [normDisp containsString:@"trong ngay"] ||
                             [normDisp containsString:@"sieu toc"] ||
+                            [normDisp containsString:@"hoa toc"] ||
+                            [normDisp containsString:@"giao nhanh"] ||
                             [normDisp containsString:@"giao hang"] ||
                             [normDisp containsString:@"gui hang"] ||
                             [normDisp containsString:@"dong gia"] ||
+                            [normDisp containsString:@"combo"] ||
+                            [normDisp containsString:@"shopee"] ||
                             [normDisp containsString:@"don ghep"] ||
                             [normDisp containsString:@"chuyen ghep"] ||
+                            [normDisp containsString:@"gom don"] ||
                             [normDisp containsString:@"1h"] ||
                             [normDisp containsString:@"2h"] ||
                             [normDisp containsString:@"4h"] ||
@@ -392,10 +425,28 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
 
     BOOL explicitNonFood = (explicitExpress || explicitPassenger);
 
-    BOOL hasFoodDetailObj = ([d[@"food_detail"] isKindOfClass:[NSDictionary class]] && [(NSDictionary *)d[@"food_detail"] count] > 0) ||
+    BOOL (^isPopulatedFoodDetail)(id) = ^BOOL(id rawFD) {
+        if (![rawFD isKindOfClass:[NSDictionary class]]) return NO;
+        NSDictionary *fd = (NSDictionary *)rawFD;
+        if (fd.count == 0) return NO;
+        for (NSString *k in @[@"cart_id", @"mc_id", @"code", @"food_delivery_type"]) {
+            if ([fd[k] isKindOfClass:[NSString class]] && [(NSString *)fd[k] length] > 0) return YES;
+        }
+        if ([fd[@"cart"] isKindOfClass:[NSDictionary class]] && [(NSDictionary *)fd[@"cart"] count] > 0) return YES;
+        if ([fd[@"merchant_detail"] isKindOfClass:[NSDictionary class]]) {
+            NSDictionary *md = (NSDictionary *)fd[@"merchant_detail"];
+            if (([md[@"name"] isKindOfClass:[NSString class]] && [(NSString *)md[@"name"] length] > 0) ||
+                ([md[@"id"] isKindOfClass:[NSString class]] && [(NSString *)md[@"id"] length] > 0)) {
+                return YES;
+            }
+        }
+        return NO;
+    };
+
+    BOOL hasFoodDetailObj = isPopulatedFoodDetail(d[@"food_detail"]) ||
                             ([d[@"food_fee"] isKindOfClass:[NSDictionary class]] && [(NSDictionary *)d[@"food_fee"] count] > 0) ||
                             ([d[@"is_food_delivery"] respondsToSelector:@selector(boolValue)] && [d[@"is_food_delivery"] boolValue]) ||
-                            (firstSubOrder && [firstSubOrder[@"food_detail"] isKindOfClass:[NSDictionary class]] && [(NSDictionary *)firstSubOrder[@"food_detail"] count] > 0);
+                            (firstSubOrder && isPopulatedFoodDetail(firstSubOrder[@"food_detail"]));
 
     BOOL explicitFood = ([normType containsString:@"food"] ||
                          [normDisp containsString:@"food"] ||

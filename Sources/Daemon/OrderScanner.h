@@ -74,6 +74,10 @@ typedef NS_ENUM(NSInteger, OrderActionType) {
                                                  config:(FilterConfig *)config
                                               outReason:(NSString * __strong *)outReason;
 
+// Exposed for native verification suite (Express 2H / SameDay vs Green Food header classification guards)
+- (BOOL)headerNormMatchesFood:(NSString *)hNorm;
+- (BOOL)headerNormMatchesNonFoodService:(NSString *)hNorm;
+
 - (ScreenAnalysis *)analyzeScreenImage:(CIImage *)ciImage
                             screenSize:(CGSize)screenSize
                                 config:(FilterConfig *)config

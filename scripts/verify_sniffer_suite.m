@@ -409,10 +409,10 @@ int main(int argc, const char *argv[]) {
                     elapsedOfflineMs);
 
         // ---------------------------------------------------------------------
-        // TEST 11: v5.5.1 Regression Guards — Food Pause 'NGHỈ 120s' & Active Trip 'TRONG CUỐC' Pill Rendering
+        // TEST 11: v5.5.2 Regression Guards — Food Pause 'NGHỈ 120s' & Active Trip 'TRONG CUỐC' Pill Rendering
         // ---------------------------------------------------------------------
-        ASSERT_TRUE([kCurrentDaemonVersion isEqualToString:@"5.5.1"],
-                    "kCurrentDaemonVersion must be 5.5.1 (got %s)", [kCurrentDaemonVersion UTF8String]);
+        ASSERT_TRUE([kCurrentDaemonVersion isEqualToString:@"5.5.2"],
+                    "kCurrentDaemonVersion must be 5.5.2 (got %s)", [kCurrentDaemonVersion UTF8String]);
         CGImageRef imgPause = [StealthStatusPillHUD createPillBitmapWithText:@"NGHỈ 120s"
                                                                    isCompact:YES
                                                                        bgRed:0.15 bgGreen:0.10 bgBlue:0.03 bgAlpha:0.91
@@ -983,6 +983,112 @@ int main(int argc, const char *argv[]) {
         ASSERT_TRUE(probeEvents.count == 2 && [probeEvents[1] isEqualToString:@"01HKCAB44HEK87D5KXJCFGBMZ1|ARRIVED|shopee|SPXVN0599887766|1"],
                     "Passive partner probe MUST still log state transition CREATED->ARRIVED with SPXVN0599887766 even after order is handled (got %lu: %s)",
                     (unsigned long)probeEvents.count, probeEvents.count >= 2 ? [probeEvents[1] UTF8String] : "(none)");
+
+        // ---------------------------------------------------------------------
+        // TEST 18: v5.5.2 Regression Guard — Express 2H Shopee Combo (111k) vs rejectAllFood
+        // Ensures Express 2H / SameDay / Combo / Shopee is NEVER misclassified as Green Food
+        // even with placeholder food_detail:{}, orange box icon, "Quần áo" shop pickup, or "điểm giao" label.
+        // ---------------------------------------------------------------------
+        cfg.rejectAllFood = YES;
+        cfg.rejectBikeEnabled = YES;
+        cfg.minBikePriceVND = 50000;
+
+        // 18A: Express 2H Shopee Combo 111k GroupOrder with empty placeholder food_detail: {"id":""}
+        NSDictionary *shopeeCombo111k = @{
+            @"group_data": @{
+                @"id": @"01HKCAB44HEK87D5KXJCFGBN01",
+                @"distance": @(14.6),
+                @"fee_data": @{
+                    @"total_fee": @(111000),
+                    @"total_pay": @(111000),
+                    @"total_discount": @(0)
+                },
+                @"food_detail": @{ @"id": @"" },
+                @"shuttle_path": @[
+                    @{ @"type": @"PICK UP", @"name": @"Quần áo thời trang SPX", @"short_address": @"Kho Shopee Cầu Giấy" },
+                    @{ @"type": @"DROP OFF", @"short_address": @"4 điểm giao nội thành" }
+                ],
+                @"orders": @[
+                    @{
+                        @"id": @"01HKCAB44HEK87D5KXJCFGBN02",
+                        @"partner_id": @"shopee",
+                        @"partner_trip_id": @"",
+                        @"food_detail": @{},
+                        @"service": @{ @"display_name": @"Combo 2H", @"service_type": @"EXPRESS-SAMEDAY" },
+                        @"path": @[
+                            @{ @"type": @"PICK UP", @"short_address": @"Kho Shopee Cầu Giấy", @"address_note": @"Lấy 4 kiện hàng" }
+                        ]
+                    },
+                    @{
+                        @"id": @"01HKCAB44HEK87D5KXJCFGBN03",
+                        @"partner_id": @"shopee",
+                        @"service": @{ @"display_name": @"Express 2H", @"service_type": @"EXPRESS_SAMEDAY" },
+                        @"path": @[
+                            @{ @"type": @"DROP OFF", @"short_address": @"88 Láng Hạ" }
+                        ]
+                    }
+                ]
+            }
+        };
+        GSMSniffedOrder *combo111Ord = [GSMOrderPayloadSniffer parseOrderFromJSONDictionary:shopeeCombo111k sourceTag:@"TestV18A"];
+        ASSERT_TRUE(combo111Ord != nil && combo111Ord.isExpressDelivery == YES && combo111Ord.isGreenFood == NO && combo111Ord.isPassengerBike == NO,
+                    "Express 2H Shopee Combo 111k with empty food_detail MUST classify as ExpressDelivery (NOT GreenFood, NOT PassengerBike)");
+        ASSERT_TRUE(combo111Ord.originalFareVND == 111000,
+                    "Express 2H Shopee Combo 111k originalFareVND must be 111000 (got %ld)", (long)combo111Ord.originalFareVND);
+        NSString *combo111Reason = nil;
+        OrderActionType combo111Act = [scanner evaluateNonFoodActionForSniffedOrder:combo111Ord config:cfg outReason:&combo111Reason];
+        ASSERT_TRUE(combo111Act == OrderActionTapAccept,
+                    "Express 2H Shopee Combo 111k MUST ACCEPT even when rejectAllFood=YES & rejectBikeEnabled=YES (got action=%ld reason=%s)",
+                    (long)combo111Act, [combo111Reason UTF8String]);
+
+        // 18B: OCR Header Classification — Express2H / Combo / Shopee / Trong ngay / with "diem giao" suffix MUST be NonFood=YES, Food=NO
+        NSArray<NSString *> *mustBeNonFoodHeaders = @[
+            @"express2h",
+            @"xanh sm express 2h",
+            @"giao hang 2h",
+            @"combo 2h",
+            @"giao hang trong ngay",
+            @"shopee express 2h",
+            @"express 2h 1 diem nhan 4 diem giao",
+            @"giao hang sieu toc 2 diem giao"
+        ];
+        for (NSString *hdr in mustBeNonFoodHeaders) {
+            BOOL nf = [scanner headerNormMatchesNonFoodService:hdr];
+            BOOL fd = [scanner headerNormMatchesFood:hdr];
+            ASSERT_TRUE(nf == YES && fd == NO,
+                        "Header '%s' MUST match NonFood=YES and Food=NO (got nf=%d fd=%d)", [hdr UTF8String], nf, fd);
+        }
+
+        // 18C: Real Green Food headers MUST still match Food=YES, NonFood=NO
+        NSArray<NSString *> *mustBeFoodHeaders = @[
+            @"green food",
+            @"green food ghep",
+            @"xanh sm ngon",
+            @"giao do an"
+        ];
+        for (NSString *hdr in mustBeFoodHeaders) {
+            BOOL nf = [scanner headerNormMatchesNonFoodService:hdr];
+            BOOL fd = [scanner headerNormMatchesFood:hdr];
+            ASSERT_TRUE(fd == YES && nf == NO,
+                        "Real Food header '%s' MUST match Food=YES and NonFood=NO (got fd=%d nf=%d)", [hdr UTF8String], fd, nf);
+        }
+
+        // 18D: In-trip collapsible stop headers without service title MUST NOT match NonFood or Food
+        NSArray<NSString *> *inTripStopHeaders = @[
+            @"diem giao hang mo rong",
+            @"diem nhan hang thu gon",
+            @"diem don khach",
+            @"express 2h mo rong"
+        ];
+        for (NSString *hdr in inTripStopHeaders) {
+            BOOL nf = [scanner headerNormMatchesNonFoodService:hdr];
+            BOOL fd = [scanner headerNormMatchesFood:hdr];
+            ASSERT_TRUE(nf == NO && fd == NO,
+                        "In-trip stop header '%s' MUST match NonFood=NO and Food=NO (got nf=%d fd=%d)", [hdr UTF8String], nf, fd);
+        }
+
+        cfg.rejectAllFood = NO;
+        cfg.rejectBikeEnabled = NO;
 
         printf("==> Verification Suite Complete: %d passed, %d failed.\n", gPasses, gFailures);
         return (gFailures == 0) ? 0 : 1;
