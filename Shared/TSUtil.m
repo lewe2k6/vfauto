@@ -397,6 +397,9 @@ NSString *sanitizeBarkKeyOrURL(NSString *rawInput) {
         _minBikePriceVND            = 50000;
         _expressBlockLongChau       = YES;
         _expressBlockedNoteKeywords = kDefaultExpressBlockedNotes;
+        _expressRejectCloserDropoff = YES;
+        _expressCloserExemptFareVND = 50000;
+        _expressCloserApplyToGroup  = NO;
         _rejectAllFood              = NO;
         _minFoodPriceVND          = 25000;
         _foodBlockMallAndBasement = YES;
@@ -506,6 +509,9 @@ NSString *sanitizeBarkKeyOrURL(NSString *rawInput) {
         NSString *savedExpNotes = [dict[@"expressBlockedNoteKeywords"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
         cfg.expressBlockedNoteKeywords = (savedExpNotes.length > 0) ? savedExpNotes : kDefaultExpressBlockedNotes;
     }
+    if (dict[@"expressRejectCloserDropoff"]) cfg.expressRejectCloserDropoff = [dict[@"expressRejectCloserDropoff"] boolValue];
+    if (dict[@"expressCloserExemptFareVND"]) cfg.expressCloserExemptFareVND = [dict[@"expressCloserExemptFareVND"] integerValue];
+    if (dict[@"expressCloserApplyToGroup"])  cfg.expressCloserApplyToGroup  = [dict[@"expressCloserApplyToGroup"] boolValue];
     if (dict[@"rejectAllFood"])          cfg.rejectAllFood          = [dict[@"rejectAllFood"] boolValue];
     if (dict[@"minFoodPriceVND"])        cfg.minFoodPriceVND        = [dict[@"minFoodPriceVND"] integerValue];
     if (dict[@"foodBlockMallAndBasement"]) cfg.foodBlockMallAndBasement = [dict[@"foodBlockMallAndBasement"] boolValue];
@@ -622,6 +628,8 @@ NSString *sanitizeBarkKeyOrURL(NSString *rawInput) {
     if (cfg.minFoodDistanceKm > 25.0) cfg.minFoodDistanceKm = 25.0;
     if (cfg.minBikePriceVND < 5000) cfg.minBikePriceVND = 5000;
     if (cfg.minBikePriceVND > 1000000) cfg.minBikePriceVND = 1000000;
+    if (cfg.expressCloserExemptFareVND < 0) cfg.expressCloserExemptFareVND = 0;
+    if (cfg.expressCloserExemptFareVND > 1000000) cfg.expressCloserExemptFareVND = 1000000;
     if (cfg.arEnterPct < 50) cfg.arEnterPct = 50;
     if (cfg.arEnterPct > 85) cfg.arEnterPct = 85;
     if (cfg.arExitPct < cfg.arEnterPct + 2) cfg.arExitPct = MIN(95, cfg.arEnterPct + 5);
@@ -654,6 +662,9 @@ NSString *sanitizeBarkKeyOrURL(NSString *rawInput) {
         @"minBikePriceVND":            @(self.minBikePriceVND),
         @"expressBlockLongChau":       @(self.expressBlockLongChau),
         @"expressBlockedNoteKeywords": self.expressBlockedNoteKeywords ?: kDefaultExpressBlockedNotes,
+        @"expressRejectCloserDropoff": @(self.expressRejectCloserDropoff),
+        @"expressCloserExemptFareVND": @(self.expressCloserExemptFareVND),
+        @"expressCloserApplyToGroup":  @(self.expressCloserApplyToGroup),
         @"rejectAllFood":              @(self.rejectAllFood),
         @"minFoodPriceVND":          @(self.minFoodPriceVND),
         @"foodBlockMallAndBasement": @(self.foodBlockMallAndBasement),

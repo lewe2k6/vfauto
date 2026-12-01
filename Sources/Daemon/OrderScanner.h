@@ -33,6 +33,7 @@ typedef NS_ENUM(NSInteger, OrderActionType) {
 @property (nonatomic, copy)   NSString *dropoffTitle;
 @property (nonatomic, copy)   NSString *dropoffSubtitle;
 @property (nonatomic, assign) double estimatedDistanceKm;
+@property (nonatomic, assign) double detectedPickupDistanceKm; // Driver -> Pickup approach distance (km)
 @property (nonatomic, copy)   NSString *orderFingerprint;
 @property (nonatomic, assign) BOOL priceVerifiedByPayload; // YES when fare came directly from GSM JSON payload
 @property (nonatomic, copy)   NSString *sniffedOrderId;    // 26-char ULID from GSMOrderPayloadSniffer (if matched)
@@ -98,6 +99,7 @@ typedef NS_ENUM(NSInteger, OrderActionType) {
 - (BOOL)headerNormMatchesFood:(NSString *)hNorm;
 - (BOOL)headerNormMatchesNonFoodService:(NSString *)hNorm;
 - (NSInteger)extractFareVNDFromString:(NSString *)str;
+- (double)extractDistanceKmFromString:(NSString *)str;
 
 - (ScreenAnalysis *)analyzeScreenImage:(CIImage *)ciImage
                             screenSize:(CGSize)screenSize

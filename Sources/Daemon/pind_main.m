@@ -793,6 +793,12 @@ static NSString *buildPillToastSummaryForOrder(ScreenAnalysis *ana, BOOL isAccep
                 ? [NSString stringWithFormat:@"%@ %@ Long Châu • %@", verb, svcShort, priceStr]
                 : [NSString stringWithFormat:@"%@ %@ Long Châu", verb, svcShort];
         }
+        if ([reasonNorm containsString:@"giao "] && [reasonNorm containsString:@"< nhan"]) {
+            if (ana && ana.detectedPickupDistanceKm > 0.05 && ana.estimatedDistanceKm > 0.05) {
+                return [NSString stringWithFormat:@"%@ %@ • %.1f<%.1fkm", verb, svcShort, ana.estimatedDistanceKm, ana.detectedPickupDistanceKm];
+            }
+            return [NSString stringWithFormat:@"%@ %@ • Đón>Giao", verb, svcShort];
+        }
         return (priceStr.length > 0)
             ? [NSString stringWithFormat:@"%@ %@ (Note) • %@", verb, svcShort, priceStr]
             : [NSString stringWithFormat:@"%@ %@ (Note)", verb, svcShort];

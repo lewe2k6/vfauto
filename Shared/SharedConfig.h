@@ -7,7 +7,7 @@
 #ifdef MAP_RELAY_STANDALONE
 #define kAppBundleID            @"com.vn.utility.maprelay"
 #define kAppBundleFolderName    @"BanMapXanh.app"
-#define kCurrentDaemonVersion   @"5.6.0"
+#define kCurrentDaemonVersion   @"5.6.1"
 #define kConfigPlistPath        @"/var/mobile/Library/Preferences/com.vn.utility.maprelay.plist"
 #define kRuntimeStatePath       @"/var/mobile/Library/Preferences/com.vn.utility.maprelay.state.plist"
 #define kMapRelayQueuePath      @"/var/mobile/Library/Preferences/com.vn.utility.maprelay.maprelay.plist"
@@ -29,7 +29,7 @@
 #else
 #define kAppBundleID            @"com.vn.utility.batterycheck"
 #define kAppBundleFolderName    @"PinNhietDo.app"
-#define kCurrentDaemonVersion   @"5.6.0"
+#define kCurrentDaemonVersion   @"5.6.1"
 #define kConfigPlistPath        @"/var/mobile/Library/Preferences/com.vn.utility.batterycheck.plist"
 #define kRuntimeStatePath       @"/var/mobile/Library/Preferences/com.vn.utility.batterycheck.state.plist"
 #define kMapRelayQueuePath      @"/var/mobile/Library/Preferences/com.vn.utility.batterycheck.maprelay.plist"
@@ -113,6 +113,9 @@ typedef NS_ENUM(NSInteger, ARRecoveryTier) {
 @property (nonatomic, assign) NSInteger minBikePriceVND;       // Default 50000 (Accept Passenger Bike if fare >= minBikePriceVND, reject [X] if < minBikePriceVND)
 @property (nonatomic, assign) BOOL expressBlockLongChau;       // Default YES (Hard-reject [X] Express orders whose address_note matches expressBlockedNoteKeywords)
 @property (nonatomic, copy)   NSString *expressBlockedNoteKeywords; // Default "tx den nha thuoc long chau" (ONLY checks note fields, NEVER pickup/dropoff name)
+@property (nonatomic, assign) BOOL expressRejectCloserDropoff; // Default YES (Soft-reject [X] Express when deliveryDistKm < pickupDistKm)
+@property (nonatomic, assign) NSInteger expressCloserExemptFareVND; // Default 50000 (0 = no exemption; Express with fare >= this still accepts)
+@property (nonatomic, assign) BOOL expressCloserApplyToGroup;  // Default NO (Keep multi-stop Express 2H / Shopee Combo protected unless enabled)
 @property (nonatomic, assign) BOOL rejectAllFood;
 @property (nonatomic, assign) NSInteger minFoodPriceVND;       // Default 25000
 @property (nonatomic, assign) BOOL foodBlockMallAndBasement;   // Default YES (Hard-reject [X] TTTM / Basement / Booth on Pickup)

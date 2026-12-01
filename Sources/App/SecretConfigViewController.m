@@ -28,6 +28,10 @@
     UILabel  *_lblMinBikePrice;
     UIView   *_bikePriceControlRow;
     UISwitch *_swExpressBlockLongChau;
+    UISwitch *_swExpressCloserDropoff;
+    UIStackView *_expressCloserGroup;
+    UILabel  *_lblExpressCloserExempt;
+    UISwitch *_swExpressCloserApplyGroup;
     UISwitch *_swRejectAllFood;
     UILabel  *_lblMinFoodPrice;
     UIView   *_priceControlRow;
@@ -632,6 +636,47 @@
     editExpNoteBtn.backgroundColor = [UIColor colorWithRed:0.55 green:0.22 blue:0.26 alpha:1.0];
     [sec1 addArrangedSubview:editExpNoteBtn];
 
+    _swExpressCloserDropoff = [self addSwitchRowTo:sec1
+                                             title:@"Từ chối Express nếu Giao gần hơn Nhận"
+                                          subtitle:@"Tự bấm [X] khi quãng đường giao tính cước ngắn hơn quãng đường chạy không đi đón/nhận hàng (tự nới khi AR Guard cứu tỉ lệ)"
+                                            action:@selector(generalControlChanged)];
+
+    UIStackView *expCloserGrp = [[UIStackView alloc] init];
+    expCloserGrp.axis = UILayoutConstraintAxisVertical;
+    expCloserGrp.alignment = UIStackViewAlignmentFill;
+    expCloserGrp.spacing = 10;
+    expCloserGrp.layoutMargins = UIEdgeInsetsMake(10, 10, 10, 10);
+    expCloserGrp.layoutMarginsRelativeArrangement = YES;
+    expCloserGrp.backgroundColor = [UIColor colorWithRed:0.16 green:0.17 blue:0.22 alpha:1.0];
+    expCloserGrp.layer.cornerRadius = 10;
+    expCloserGrp.clipsToBounds = YES;
+
+    _lblExpressCloserExempt = [[UILabel alloc] init];
+    _lblExpressCloserExempt.font = [UIFont monospacedDigitSystemFontOfSize:13.0 weight:UIFontWeightBold];
+    _lblExpressCloserExempt.textColor = [UIColor systemOrangeColor];
+    [self configureResponsiveLabel:_lblExpressCloserExempt];
+    _lblExpressCloserExempt.userInteractionEnabled = YES;
+    [_lblExpressCloserExempt addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(promptExactExpressExemptPrice)]];
+    [expCloserGrp addArrangedSubview:_lblExpressCloserExempt];
+
+    UIStackView *expExBtnRow = [[UIStackView alloc] init];
+    expExBtnRow.axis = UILayoutConstraintAxisHorizontal;
+    expExBtnRow.distribution = UIStackViewDistributionFillEqually;
+    expExBtnRow.spacing = 6;
+    [expExBtnRow addArrangedSubview:[self makeStepButton:@"-10k" tag:-10000 action:@selector(stepExpressExemptPrice:)]];
+    [expExBtnRow addArrangedSubview:[self makeStepButton:@"+10k" tag:10000  action:@selector(stepExpressExemptPrice:)]];
+    [expExBtnRow addArrangedSubview:[self makeStepButton:@"0đ"   tag:-999999 action:@selector(stepExpressExemptPrice:)]];
+    [expExBtnRow addArrangedSubview:[self makeStepButton:@"Nhập" tag:0      action:@selector(promptExactExpressExemptPrice)]];
+    [expCloserGrp addArrangedSubview:expExBtnRow];
+
+    _swExpressCloserApplyGroup = [self addSwitchRowTo:expCloserGrp
+                                                title:@"Áp dụng cả cho Express 2H / Đơn ghép"
+                                             subtitle:@"Tắt (mặc định) để bảo vệ Combo Express 2H Shopee nhiều điểm giao; bật nếu muốn lọc cả đơn ghép"
+                                               action:@selector(generalControlChanged)];
+
+    _expressCloserGroup = expCloserGrp;
+    [sec1 addArrangedSubview:expCloserGrp];
+
     _swRejectAllFood = [self addSwitchRowTo:sec1
                                       title:@"Hủy sạch 100% Green Food (Mọi giá)"
                                    subtitle:@"Tắt mục này để nhận đơn Food từ mức giá bên dưới"
@@ -975,7 +1020,9 @@
     _swAutoBike.on      = _cfg.autoAcceptBike;
     _swFilterBike.on    = _cfg.filterBikeEnabled;
     _swRejectAllBike.on = _cfg.rejectAllBike;
-    _swExpressBlockLongChau.on = _cfg.expressBlockLongChau;
+    _swExpressBlockLongChau.on    = _cfg.expressBlockLongChau;
+    _swExpressCloserDropoff.on    = _cfg.expressRejectCloserDropoff;
+    _swExpressCloserApplyGroup.on = _cfg.expressCloserApplyToGroup;
     _swRejectAllFood.on = _cfg.rejectAllFood;
     _swHaptic.on        = _cfg.hapticEnabled;
     _swDryRun.on        = _cfg.dryRunMode;
@@ -1104,6 +1151,14 @@
     _bikePriceControlRow.userInteractionEnabled = !_cfg.rejectAllBike;
     _lblMinBikePrice.text = [NSString stringWithFormat:@"Giá tối thiểu nhận đơn Bike (Chở người): %@\n(Đơn Bike >= mức này vẫn tự Nhận; thấp hơn tự bấm [X], Express vẫn nhận mọi giá)",
                              [self formatVND:_cfg.minBikePriceVND]];
+
+    _expressCloserGroup.hidden = !_cfg.expressRejectCloserDropoff;
+    if (_cfg.expressCloserExemptFareVND <= 0) {
+        _lblExpressCloserExempt.text = @"Miễn trừ Express giá cao: ĐANG TẮT (0đ — Hủy mọi giá nếu Giao < Nhận)";
+    } else {
+        _lblExpressCloserExempt.text = [NSString stringWithFormat:@"Miễn trừ Express giá cao >= %@ (Đơn to từ mức này vẫn nhận dù Giao < Nhận; đặt 0đ = hủy mọi giá)",
+                                        [self formatVND:_cfg.expressCloserExemptFareVND]];
+    }
 
     _priceControlRow.alpha = _cfg.rejectAllFood ? 0.35 : 1.0;
     _priceControlRow.userInteractionEnabled = !_cfg.rejectAllFood;
@@ -1236,7 +1291,9 @@
     _cfg.autoAcceptBike         = _swAutoBike.isOn;
     _cfg.filterBikeEnabled      = _swFilterBike.isOn;
     _cfg.rejectAllBike          = _swRejectAllBike.isOn;
-    _cfg.expressBlockLongChau   = _swExpressBlockLongChau.isOn;
+    _cfg.expressBlockLongChau       = _swExpressBlockLongChau.isOn;
+    _cfg.expressRejectCloserDropoff = _swExpressCloserDropoff.isOn;
+    _cfg.expressCloserApplyToGroup  = _swExpressCloserApplyGroup.isOn;
     _cfg.rejectAllFood          = _swRejectAllFood.isOn;
     _cfg.foodBlockMallAndBasement = _swBlockMall.isOn;
     _cfg.foodBlockCrowdedChains   = _swBlockChains.isOn;
@@ -1331,6 +1388,37 @@
     [_cfg saveToDiskAndNotify:YES];
     _lastGmapsCheckEpoch = 0.0;
     [self refreshStatusAndLogs];
+}
+
+- (void)stepExpressExemptPrice:(UIButton *)sender {
+    NSInteger next = (sender.tag <= -999999) ? 0 : (_cfg.expressCloserExemptFareVND + sender.tag);
+    _cfg.expressCloserExemptFareVND = MAX(0, MIN(500000, next));
+    [self updateValueLabels];
+    [_cfg saveToDiskAndNotify:YES];
+    _lastGmapsCheckEpoch = 0.0;
+    [self refreshStatusAndLogs];
+}
+
+- (void)promptExactExpressExemptPrice {
+    if (!_cfg.expressRejectCloserDropoff) return;
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Mức Miễn Trừ Đơn Express Giá Cao"
+                                                                message:@"Đơn Express có cước gốc >= mức này vẫn được Nhận dù Giao < Nhận. Gõ 0 để hủy mọi giá (VD: 50 hoặc 50000)."
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.keyboardType = UIKeyboardTypeNumberPad;
+        tf.text = [NSString stringWithFormat:@"%ld", (long)self->_cfg.expressCloserExemptFareVND];
+    }];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Lưu" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSInteger val = [ac.textFields.firstObject.text integerValue];
+        if (val > 0 && val < 1000) val *= 1000;
+        if (val >= 0 && val <= 1000000) {
+            self->_cfg.expressCloserExemptFareVND = val;
+            [self updateValueLabels];
+            [self->_cfg saveToDiskAndNotify:YES];
+        }
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
 }
 
 - (void)promptExactBikePrice {

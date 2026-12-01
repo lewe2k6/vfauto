@@ -583,30 +583,92 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
         ord.discountVND = 0;
     }
 
-    // 3. Extract Distance (km)
+    // 3. Extract Delivery Distance (km) & Driver->Pickup Distance (km)
+    // Verified from GSM OrderViewModel.toDistanceInfo:
+    // - Delivery distance: OrderDetail.distance or OrderSameDayDetail.GroupData.group_distance (km)
+    // - Approach distance: trip_data.estimate_distance_arrival or OrderDetail.pickup_distance (km; auto-normalize meters if > 120)
+    double (^normalizeDistKm)(id) = ^double(id rawVal) {
+        if (!rawVal || [rawVal isKindOfClass:[NSNull class]]) return 0.0;
+        double v = 0.0;
+        if ([rawVal isKindOfClass:[NSNumber class]]) {
+            v = [rawVal doubleValue];
+        } else if ([rawVal isKindOfClass:[NSString class]]) {
+            NSString *s = [(NSString *)rawVal stringByReplacingOccurrencesOfString:@"," withString:@"."];
+            v = [s doubleValue];
+        } else {
+            return 0.0;
+        }
+        if (!isfinite(v) || v <= 0.0) return 0.0;
+        if (v > 120.0 && v <= 200000.0) {
+            v /= 1000.0; // Defensive normalization if an endpoint sends meters instead of km
+        }
+        return (v >= 0.01 && v < 200.0) ? v : 0.0;
+    };
+
+    NSDictionary *topTripData = [d[@"trip_data"] isKindOfClass:[NSDictionary class]] ? d[@"trip_data"] : nil;
+    NSDictionary *grpTripData = (groupDataDict && [groupDataDict[@"trip_data"] isKindOfClass:[NSDictionary class]])
+        ? groupDataDict[@"trip_data"]
+        : nil;
+
     id distVal = d[@"distance"];
-    if (!distVal && [d[@"trip_data"] isKindOfClass:[NSDictionary class]]) {
-        distVal = d[@"trip_data"][@"distance"];
+    if (!distVal && topTripData) {
+        distVal = topTripData[@"distance"];
     }
     if (!distVal && groupDataDict) {
-        distVal = groupDataDict[@"distance"] ?: groupDataDict[@"total_distance"];
+        distVal = groupDataDict[@"group_distance"] ?: (groupDataDict[@"distance"] ?: groupDataDict[@"total_distance"]);
     }
-    if ([distVal respondsToSelector:@selector(doubleValue)]) {
-        double km = [distVal doubleValue];
-        if (km > 0.02 && km < 200.0) {
-            ord.serverDistanceKm = km;
-        }
+    double delivKm = normalizeDistKm(distVal);
+    if (delivKm > 0.0) {
+        ord.serverDistanceKm = delivKm;
     } else if (ordersArr.count > 0) {
         double sumKm = 0.0;
         for (id subItem in ordersArr) {
-            if ([subItem isKindOfClass:[NSDictionary class]] && [subItem[@"distance"] respondsToSelector:@selector(doubleValue)]) {
-                double skm = [subItem[@"distance"] doubleValue];
-                if (skm > 0.01 && skm < 100.0) sumKm += skm;
+            if ([subItem isKindOfClass:[NSDictionary class]]) {
+                double skm = normalizeDistKm(subItem[@"distance"]);
+                if (skm > 0.0 && skm < 100.0) sumKm += skm;
             }
         }
-        if (sumKm > 0.02 && sumKm < 200.0) {
+        if (sumKm >= 0.01 && sumKm < 200.0) {
             ord.serverDistanceKm = sumKm;
         }
+    }
+
+    // Extract Driver -> Pickup approach distance (pickupDistanceKm)
+    double pickupKm = 0.0;
+    NSArray *pickupCandidates = @[
+        topTripData[@"estimate_distance_arrival"] ?: [NSNull null],
+        grpTripData[@"estimate_distance_arrival"] ?: [NSNull null],
+        d[@"pickup_distance"] ?: [NSNull null],
+        (groupDataDict ? (groupDataDict[@"pickup_distance"] ?: [NSNull null]) : [NSNull null]),
+        d[@"estimate_distance_arrival"] ?: [NSNull null],
+        (firstSubOrder ? (firstSubOrder[@"pickup_distance"] ?: [NSNull null]) : [NSNull null])
+    ];
+    for (id candVal in pickupCandidates) {
+        double km = normalizeDistKm(candVal);
+        if (km > 0.0) {
+            pickupKm = km;
+            break;
+        }
+    }
+    if (pickupKm <= 0.0 && firstSubOrder && [firstSubOrder[@"trip_data"] isKindOfClass:[NSDictionary class]]) {
+        pickupKm = normalizeDistKm(firstSubOrder[@"trip_data"][@"estimate_distance_arrival"]);
+    }
+    if (pickupKm <= 0.0) {
+        NSArray *dispDrivers = [topTripData[@"dispatch_drivers"] isKindOfClass:[NSArray class]]
+            ? topTripData[@"dispatch_drivers"]
+            : ([grpTripData[@"dispatch_drivers"] isKindOfClass:[NSArray class]] ? grpTripData[@"dispatch_drivers"] : nil);
+        for (id drvObj in dispDrivers) {
+            if ([drvObj isKindOfClass:[NSDictionary class]]) {
+                double km = normalizeDistKm(drvObj[@"estimate_distance_arrival"]);
+                if (km > 0.0) {
+                    pickupKm = km;
+                    break;
+                }
+            }
+        }
+    }
+    if (pickupKm > 0.0) {
+        ord.pickupDistanceKm = pickupKm;
     }
 
     // 4. Extract Pickup & Dropoff Stops from path[] / shuttle_path[]

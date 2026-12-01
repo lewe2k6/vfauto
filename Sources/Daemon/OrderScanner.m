@@ -52,6 +52,7 @@
     NSRegularExpression *_thousandsFareRegex;
     NSRegularExpression *_plainFareRegex;
     NSRegularExpression *_bareThousandsRegex;
+    NSRegularExpression *_distanceRegex;
     NSRegularExpression *_nonFoodHeaderRegex;
     NSRegularExpression *_foodHeaderRegex;
     NSLock *_preEvalLock;
@@ -94,6 +95,9 @@
         _bareThousandsRegex = [NSRegularExpression regularExpressionWithPattern:@"\\b([1-9][0-9]{1,2}000)\\b"
                                                                         options:0
                                                                           error:nil];
+        _distanceRegex = [NSRegularExpression regularExpressionWithPattern:@"\\b([0-9]{1,4}(?:[.,][0-9]{1,2})?)\\s*(km|m)\\b"
+                                                                   options:NSRegularExpressionCaseInsensitive
+                                                                     error:nil];
         _foodHeaderRegex = [NSRegularExpression regularExpressionWithPattern:
             @"\\b(green\\s*f[o0]{1,2}d|greenf[o0]{1,2}d|xanh\\s*f[o0]{1,2}d|sm\\s*f[o0]{1,2}d|f[o0]{2}d|focd|foad|sm\\s*ngon|smngon|xanh\\s*ngon|do\\s*an|giao\\s*do\\s*an)\\b|green\\s*fo"
                                                                      options:0
@@ -162,6 +166,41 @@
     }
 
     return 0;
+}
+
+- (double)extractDistanceKmFromString:(NSString *)str {
+    if (!str || str.length < 2 || !_distanceRegex) return 0.0;
+    NSString *norm = NormalizeVNText(str);
+    if (norm.length < 2) return 0.0;
+
+    NSArray<NSTextCheckingResult *> *matches = [_distanceRegex matchesInString:norm
+                                                                       options:0
+                                                                         range:NSMakeRange(0, norm.length)];
+    for (NSTextCheckingResult *m in matches) {
+        if (m.numberOfRanges < 3) continue;
+        NSRange fullR = m.range;
+        // Skip area units like "50 m2" or "50m2"
+        if (NSMaxRange(fullR) < norm.length) {
+            unichar nextCh = [norm characterAtIndex:NSMaxRange(fullR)];
+            if (nextCh == '2' || nextCh == '3') continue;
+        }
+        NSString *numStr = [[norm substringWithRange:[m rangeAtIndex:1]] stringByReplacingOccurrencesOfString:@"," withString:@"."];
+        NSString *unit   = [[norm substringWithRange:[m rangeAtIndex:2]] lowercaseString];
+        double val = [numStr doubleValue];
+        if (!isfinite(val) || val <= 0.0) continue;
+
+        if ([unit isEqualToString:@"km"]) {
+            if (val >= 0.05 && val <= 200.0) {
+                return val;
+            }
+        } else if ([unit isEqualToString:@"m"]) {
+            // GSM displays sub-1km distances in meters (e.g. "50 m" .. "990 m")
+            if (val >= 10.0 && val <= 999.0) {
+                return val / 1000.0;
+            }
+        }
+    }
+    return 0.0;
 }
 
 - (CGPoint)computeClosePointWithHeaderBlock:(OCRTextBlock *)headerBlock
@@ -518,13 +557,16 @@
 - (NSString *)configSignatureForConfig:(FilterConfig *)config {
     if (!config) return @"nil";
     ARRecoveryTier curTier = [self activeARRecoveryTier];
-    return [NSString stringWithFormat:@"%d|%d|%d|%ld|%d|%lu|%d|%ld|%d|%d|%ld|%d|%.2f|%lu|%lu|%d|%ld|%.1f",
+    return [NSString stringWithFormat:@"%d|%d|%d|%ld|%d|%lu|%d|%ld|%d|%d|%ld|%d|%d|%ld|%d|%.2f|%lu|%lu|%d|%ld|%.1f",
             config.autoAcceptBike ? 1 : 0,
             config.filterBikeEnabled ? 1 : 0,
             config.rejectAllBike ? 1 : 0,
             (long)config.minBikePriceVND,
             config.expressBlockLongChau ? 1 : 0,
             (unsigned long)(config.expressBlockedNoteKeywords.hash),
+            config.expressRejectCloserDropoff ? 1 : 0,
+            (long)config.expressCloserExemptFareVND,
+            config.expressCloserApplyToGroup ? 1 : 0,
             config.rejectAllFood ? 1 : 0,
             (long)config.minFoodPriceVND,
             config.foodBlockMallAndBasement ? 1 : 0,
@@ -657,6 +699,41 @@ static inline NSString *arBadgeTag(ARRecoveryTier tier, double effPct) {
                     : [NSString stringWithFormat:@"%@ (Ghi chú cấm: '%@') -> BẤM [X]", svcLabel, blockedNoteKw];
             }
             return OrderActionTapRejectX;
+        }
+
+        // 1B. Express Closer Dropoff Filter (Soft Reject: deliveryDistKm < pickupDistKm)
+        if (config.expressRejectCloserDropoff) {
+            BOOL groupAllowed = (!sniffed.isGroupOrder || config.expressCloserApplyToGroup);
+            BOOL fareExempt   = (config.expressCloserExemptFareVND > 0 && fare >= config.expressCloserExemptFareVND);
+            double pKm = sniffed.pickupDistanceKm;
+            double dKm = sniffed.serverDistanceKm;
+            if (groupAllowed && !fareExempt && pKm > 0.05 && dKm > 0.05 && (dKm + 0.001) < pKm) {
+                ARRecoveryTier arTier = config.arGuardEnabled ? [self activeARRecoveryTier] : ARRecoveryTierNormal;
+                double arPct          = [self activeAREffectivePct];
+                if (arTier != ARRecoveryTierNormal) {
+                    if (!config.autoAcceptBike) {
+                        if (outReason) *outReason = [NSString stringWithFormat:@"%@ %@ (Tự nhận đang TẮT)", arBadgeTag(arTier, arPct), svcLabel];
+                        return OrderActionSkipDisabled;
+                    }
+                    if (outAROverride) *outAROverride = YES;
+                    if (outReason) {
+                        *outReason = (fare > 0)
+                            ? [NSString stringWithFormat:@"%@ %@ (%ldđ%@ • Giao %.1fkm < Nhận %.1fkm) -> NHẬN KÉO TỈ LỆ",
+                               arBadgeTag(arTier, arPct), svcLabel, (long)fare, discNote, dKm, pKm]
+                            : [NSString stringWithFormat:@"%@ %@ (Giao %.1fkm < Nhận %.1fkm) -> NHẬN KÉO TỈ LỆ",
+                               arBadgeTag(arTier, arPct), svcLabel, dKm, pKm];
+                    }
+                    return OrderActionTapAccept;
+                }
+                if (outReason) {
+                    *outReason = (fare > 0)
+                        ? [NSString stringWithFormat:@"%@ (%ldđ%@ • Giao %.1fkm < Nhận %.1fkm) -> BẤM [X]",
+                           svcLabel, (long)fare, discNote, dKm, pKm]
+                        : [NSString stringWithFormat:@"%@ (Giao %.1fkm < Nhận %.1fkm) -> BẤM [X]",
+                           svcLabel, dKm, pKm];
+                }
+                return OrderActionTapRejectX;
+            }
         }
     }
 
@@ -1266,9 +1343,10 @@ static inline NSString *arBadgeTag(ARRecoveryTier tier, double effPct) {
     res.pickupTitle            = preEval.pickupTitle;
     res.pickupSubtitle         = preEval.pickupSubtitle;
     res.dropoffTitle           = preEval.dropoffTitle;
-    res.dropoffSubtitle        = preEval.dropoffSubtitle;
-    res.estimatedDistanceKm    = preEval.estimatedDistanceKm;
-    res.orderFingerprint       = preEval.orderFingerprint;
+    res.dropoffSubtitle          = preEval.dropoffSubtitle;
+    res.estimatedDistanceKm      = (preEval.estimatedDistanceKm > 0.05) ? preEval.estimatedDistanceKm : freshOrder.serverDistanceKm;
+    res.detectedPickupDistanceKm = freshOrder.pickupDistanceKm;
+    res.orderFingerprint         = preEval.orderFingerprint;
     res.orderAction            = preEval.orderAction;
     res.isARRecoveryOverride   = preEval.isARRecoveryOverride;
     res.orderReason            = [NSString stringWithFormat:@"[⚡SNIPE] %@", preEval.orderReason ?: @""];
@@ -1693,7 +1771,8 @@ static inline NSString *arBadgeTag(ARRecoveryTier tier, double effPct) {
             if ([t containsString:@"tien mat"] || [t containsString:@"the/vi"] || [t containsString:@"the / vi"]) {
                 hasPaymentTag = YES;
             }
-            if ([t containsString:@"km"] && ([t containsString:@"diem"] || [t containsString:@"1 "])) {
+            if (([t containsString:@"km"] || [t containsString:@" m"]) &&
+                ([t containsString:@"diem"] || [t containsString:@"1 "])) {
                 if (!kmSummaryBlk) {
                     kmLineY = b.uiCenter.y;
                     kmSummaryBlk = b;
@@ -2217,12 +2296,96 @@ static inline NSString *arBadgeTag(ARRecoveryTier tier, double effPct) {
                         : [NSString stringWithFormat:@"%@ (Ghi chú cấm: '%@') -> BẤM [X]", svcLabel, blockedNoteKw];
                     return res;
                 }
+            }
 
-                // If this is an Express / Delivery popup (NOT passenger Bike) and JSON payload hasn't flushed at frame 0-1,
-                // wait up to 2 fast ticks (~220ms) so Cache.db-wal / fsCachedData can confirm address_note before tapping [Nhận]!
-                if (!sniffed && isExpressDeliveryOnScreen && retryCount < 2) {
-                    res.orderAction = OrderActionWaitRetryPrice;
-                    res.orderReason = @"Đang đọc ghi chú ngầm đơn Express (Kiểm tra 'TX đến Nhà Thuốc Long Châu')...";
+            // If this is an Express / Delivery popup (NOT passenger Bike) and JSON payload hasn't flushed at frame 0-1,
+            // wait up to 2 fast ticks (~220ms) so Cache.db-wal / fsCachedData can confirm address_note & pickup_distance!
+            if (!isPassengerBikeOnScreen && !sniffed && isExpressDeliveryOnScreen &&
+                (config.expressBlockLongChau || config.expressRejectCloserDropoff) && retryCount < 2) {
+                res.orderAction = OrderActionWaitRetryPrice;
+                res.orderReason = @"Đang đọc JSON ngầm đơn Express (Kiểm tra ghi chú & khoảng cách nhận/giao)...";
+                return res;
+            }
+
+            // 1B. Express Closer Dropoff Filter (Soft Reject: deliveryDistKm < pickupDistKm)
+            if (!isPassengerBikeOnScreen && isExpressDeliveryOnScreen && config.expressRejectCloserDropoff) {
+                double ocrDelivKm = kmSummaryBlk ? [self extractDistanceKmFromString:kmSummaryBlk.rawText] : 0.0;
+                double ocrPickupKm = 0.0;
+                for (OCRMergedRouteLine *ln in pickupLines) {
+                    NSString *nt = ln.normText ?: @"";
+                    if ([nt containsString:@"cach"] || [nt containsString:@"diem nhan"] || [nt containsString:@"km"] || [nt containsString:@" m"]) {
+                        double dk = [self extractDistanceKmFromString:ln.rawText];
+                        if (dk > 0.05) {
+                            ocrPickupKm = dk;
+                            break;
+                        }
+                    }
+                }
+                if (ocrPickupKm <= 0.05) {
+                    CGFloat maxPickScanY = (yellowDotY > routeTopY + 12.0) ? (CGFloat)yellowDotY : (routeTopY + 120.0);
+                    for (OCRTextBlock *b in blocks) {
+                        if (b.uiCenter.y > routeTopY - 12.0 && b.uiCenter.y < maxPickScanY && b != kmSummaryBlk) {
+                            double dk = [self extractDistanceKmFromString:b.rawText];
+                            if (dk > 0.05) {
+                                ocrPickupKm = dk;
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                double pKm = (sniffed && sniffed.pickupDistanceKm > 0.05) ? sniffed.pickupDistanceKm : ocrPickupKm;
+                double dKm = (sniffed && sniffed.serverDistanceKm > 0.05) ? sniffed.serverDistanceKm : ocrDelivKm;
+                res.detectedPickupDistanceKm = pKm;
+                if (dKm > 0.05) res.estimatedDistanceKm = dKm;
+
+                BOOL isGroupExp = (sniffed && sniffed.isGroupOrder) ||
+                                  [joinedHeaderNorm containsString:@"2h"] ||
+                                  [joinedHeaderNorm containsString:@"combo"] ||
+                                  [joinedHeaderNorm containsString:@"ghep"] ||
+                                  [joinedHeaderNorm containsString:@"gom don"] ||
+                                  [joinedHeaderNorm containsString:@"shopee"] ||
+                                  [joinedHeaderNorm containsString:@"sameday"];
+                BOOL groupAllowed = (!isGroupExp || config.expressCloserApplyToGroup);
+                BOOL fareExempt   = (config.expressCloserExemptFareVND > 0 && detectedFare >= config.expressCloserExemptFareVND);
+
+                if (groupAllowed && !fareExempt && pKm > 0.05 && dKm > 0.05 && (dKm + 0.001) < pKm) {
+                    ARRecoveryTier arTier = config.arGuardEnabled ? [self activeARRecoveryTier] : ARRecoveryTierNormal;
+                    double arPct          = [self activeAREffectivePct];
+                    if (arTier != ARRecoveryTierNormal) {
+                        if (!config.autoAcceptBike) {
+                            res.orderAction = OrderActionSkipDisabled;
+                            res.orderReason = [NSString stringWithFormat:@"%@ %@ (Tự nhận đang TẮT)", arBadgeTag(arTier, arPct), svcLabel];
+                            return res;
+                        }
+                        res.isARRecoveryOverride = YES;
+                        res.orderAction = OrderActionTapAccept;
+                        res.orderTargetPoint = [self computeAcceptPointWithAcceptBlock:acceptBlock
+                                                                            screenSize:screenSize
+                                                                                config:config];
+                        res.orderReason = (detectedFare > 0)
+                            ? [NSString stringWithFormat:@"%@ %@ (%ldđ%@ • Giao %.1fkm < Nhận %.1fkm) -> NHẬN KÉO TỈ LỆ",
+                               arBadgeTag(arTier, arPct), svcLabel, (long)detectedFare, nonFoodDiscNote, dKm, pKm]
+                            : [NSString stringWithFormat:@"%@ %@ (Giao %.1fkm < Nhận %.1fkm) -> NHẬN KÉO TỈ LỆ",
+                               arBadgeTag(arTier, arPct), svcLabel, dKm, pKm];
+                        return res;
+                    }
+                    if (headerWasCoveredByBanner && retryCount < 4) {
+                        res.orderAction = OrderActionHeaderCovered;
+                        res.orderReason = [NSString stringWithFormat:@"%@ (Giao %.1fkm < Nhận %.1fkm) nhưng Banner đang che nút [X] -> Vuốt hất Banner trước...",
+                                           svcLabel, dKm, pKm];
+                        return res;
+                    }
+                    res.orderAction = OrderActionTapRejectX;
+                    res.orderTargetPoint = [self computeClosePointWithHeaderBlock:foodAnchorBlk
+                                                                     cuocPhiBlock:cuocPhiBlock
+                                                                       screenSize:screenSize
+                                                                           config:config];
+                    res.orderReason = (detectedFare > 0)
+                        ? [NSString stringWithFormat:@"%@ (%ldđ%@ • Giao %.1fkm < Nhận %.1fkm) -> BẤM [X]",
+                           svcLabel, (long)detectedFare, nonFoodDiscNote, dKm, pKm]
+                        : [NSString stringWithFormat:@"%@ (Giao %.1fkm < Nhận %.1fkm) -> BẤM [X]",
+                           svcLabel, dKm, pKm];
                     return res;
                 }
             }

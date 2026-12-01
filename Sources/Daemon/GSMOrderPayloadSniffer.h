@@ -20,7 +20,8 @@
 @property (nonatomic, assign) NSInteger totalPayVND;         // fee.total_pay (post-discount customer payment, fallback to totalFeeVND)
 @property (nonatomic, assign) NSInteger baseFeeVND;          // fee.fee_breakdown.base_fee
 @property (nonatomic, assign) NSInteger discountVND;         // Parsed voucher discount in VND (0 when no voucher applied)
-@property (nonatomic, assign) double serverDistanceKm;       // Top-level "distance" (km) from GSM backend
+@property (nonatomic, assign) double serverDistanceKm;       // Delivery distance (Pickup -> Dropoff, km: distance / group_distance)
+@property (nonatomic, assign) double pickupDistanceKm;       // Driver -> Pickup approach distance (km: trip_data.estimate_distance_arrival / pickup_distance)
 
 // Express / Partner order diagnostic metadata (e.g. Shopee Express 2H partner_trip_id probe)
 @property (nonatomic, copy)   NSString *partnerId;           // partner_id (non-empty for Shopee / partner orders)

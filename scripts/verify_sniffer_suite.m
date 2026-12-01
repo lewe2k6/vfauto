@@ -16,6 +16,9 @@
         _minBikePriceVND            = 50000;
         _expressBlockLongChau       = YES;
         _expressBlockedNoteKeywords = kDefaultExpressBlockedNotes;
+        _expressRejectCloserDropoff = YES;
+        _expressCloserExemptFareVND = 50000;
+        _expressCloserApplyToGroup  = NO;
         _rejectAllFood              = NO;
         _minFoodPriceVND           = 25000;
         _foodBlockMallAndBasement  = YES;
@@ -417,10 +420,10 @@ int main(int argc, const char *argv[]) {
                     elapsedOfflineMs);
 
         // ---------------------------------------------------------------------
-        // TEST 11: v5.6.0 Regression Guards — Food Pause 'NGHỈ 120s' & Active Trip 'TRONG CUỐC' Pill Rendering
+        // TEST 11: v5.6.1 Regression Guards — Food Pause 'NGHỈ 120s' & Active Trip 'TRONG CUỐC' Pill Rendering
         // ---------------------------------------------------------------------
-        ASSERT_TRUE([kCurrentDaemonVersion isEqualToString:@"5.6.0"],
-                    "kCurrentDaemonVersion must be 5.6.0 (got %s)", [kCurrentDaemonVersion UTF8String]);
+        ASSERT_TRUE([kCurrentDaemonVersion isEqualToString:@"5.6.1"],
+                    "kCurrentDaemonVersion must be 5.6.1 (got %s)", [kCurrentDaemonVersion UTF8String]);
         CGImageRef imgPause = [StealthStatusPillHUD createPillBitmapWithText:@"NGHỈ 120s"
                                                                    isCompact:YES
                                                                        bgRed:0.15 bgGreen:0.10 bgBlue:0.03 bgAlpha:0.91
@@ -1344,6 +1347,133 @@ int main(int argc, const char *argv[]) {
         ASSERT_TRUE(imgARCrit != NULL && CGImageGetWidth(imgARCrit) == 184 && CGImageGetHeight(imgARCrit) == 32,
                     "AR Recovery Tier 2 'AR 51%% GẤP' pill must render cleanly at 184x32px");
         if (imgARCrit) CGImageRelease(imgARCrit);
+
+        // ---------------------------------------------------------------------
+        // TEST 22: v5.6.1 Express Closer-Dropoff Filter (deliveryDistKm < pickupDistKm)
+        // Verifies JSON extraction (estimate_distance_arrival, pickup_distance, group_distance),
+        // exemption fare, GroupOrder protection, AR Guard soft-override, Bike isolation & OCR km/m parser.
+        // ---------------------------------------------------------------------
+        cfg.autoAcceptBike             = YES;
+        cfg.filterBikeEnabled          = NO;
+        cfg.expressRejectCloserDropoff = YES;
+        cfg.expressCloserExemptFareVND = 50000;
+        cfg.expressCloserApplyToGroup  = NO;
+        [scanner setActiveARRecoveryTier:ARRecoveryTierNormal effectiveARPct:-1.0];
+
+        // 22A: Express Siêu tốc approach 2.8km > delivery 1.4km, fare 18k -> REJECT [X]
+        NSDictionary *expCloserJson = @{
+            @"id": @"01HKCAB44HEK87D5KXJCFGBQ01",
+            @"distance": @(1.4),
+            @"trip_data": @{ @"estimate_distance_arrival": @(2.8) },
+            @"fee": @{ @"total_fee": @(18000), @"total_pay": @(18000) },
+            @"service": @{ @"display_name": @"Siêu tốc", @"service_type": @"EXPRESS-ONDEMAND" },
+            @"path": @[
+                @{ @"type": @"PICK UP", @"short_address": @"120 Xuân Thủy" },
+                @{ @"type": @"DROP OFF", @"short_address": @"45 Dịch Vọng" }
+            ]
+        };
+        GSMSniffedOrder *expCloserOrd = [GSMOrderPayloadSniffer parseOrderFromJSONDictionary:expCloserJson sourceTag:@"TestV22A"];
+        ASSERT_TRUE(expCloserOrd != nil && fabs(expCloserOrd.pickupDistanceKm - 2.8) < 0.01 && fabs(expCloserOrd.serverDistanceKm - 1.4) < 0.01,
+                    "Must parse pickupDistanceKm=2.8 and serverDistanceKm=1.4 (got p=%.2f d=%.2f)",
+                    expCloserOrd.pickupDistanceKm, expCloserOrd.serverDistanceKm);
+        NSString *r22 = nil;
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:expCloserOrd config:cfg outReason:&r22] == OrderActionTapRejectX,
+                    "Express with delivery 1.4km < pickup 2.8km (18k) MUST REJECT [X] (reason=%s)", [r22 UTF8String]);
+
+        // 22B: Express approach 800m (meters -> 0.8km) < delivery 2.5km -> ACCEPT
+        NSDictionary *expGoodDistJson = @{
+            @"id": @"01HKCAB44HEK87D5KXJCFGBQ02",
+            @"distance": @(2.5),
+            @"pickup_distance": @(800),
+            @"fee": @{ @"total_fee": @(22000), @"total_pay": @(22000) },
+            @"service": @{ @"display_name": @"Siêu tốc", @"service_type": @"EXPRESS-ONDEMAND" },
+            @"path": @[ @{ @"type": @"PICK UP", @"short_address": @"10 Thái Hà" } ]
+        };
+        GSMSniffedOrder *expGoodDistOrd = [GSMOrderPayloadSniffer parseOrderFromJSONDictionary:expGoodDistJson sourceTag:@"TestV22B"];
+        ASSERT_TRUE(expGoodDistOrd != nil && fabs(expGoodDistOrd.pickupDistanceKm - 0.8) < 0.01,
+                    "Meter value pickup_distance=800 must auto-normalize to 0.80km (got %.3f)", expGoodDistOrd.pickupDistanceKm);
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:expGoodDistOrd config:cfg outReason:&r22] == OrderActionTapAccept,
+                    "Express with delivery 2.5km >= pickup 0.8km MUST ACCEPT");
+
+        // 22C: Equal distance (1.5km vs 1.5km) -> ACCEPT (strictly '<' only!)
+        NSDictionary *expEqualDistJson = @{
+            @"id": @"01HKCAB44HEK87D5KXJCFGBQ03",
+            @"distance": @(1.5),
+            @"trip_data": @{ @"estimate_distance_arrival": @(1.5) },
+            @"fee": @{ @"total_fee": @(18000), @"total_pay": @(18000) },
+            @"service": @{ @"display_name": @"Giao Hàng", @"service_type": @"EXPRESS-ONDEMAND" },
+            @"path": @[ @{ @"type": @"PICK UP", @"short_address": @"20 Kim Mã" } ]
+        };
+        GSMSniffedOrder *expEqualOrd = [GSMOrderPayloadSniffer parseOrderFromJSONDictionary:expEqualDistJson sourceTag:@"TestV22C"];
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:expEqualOrd config:cfg outReason:&r22] == OrderActionTapAccept,
+                    "Express with delivery 1.5km == pickup 1.5km MUST ACCEPT");
+
+        // 22D: Passenger Bike with delivery 1.1km < pickup 3.2km -> MUST NOT be affected by Express rule!
+        NSDictionary *bikeCloserJson = @{
+            @"id": @"01HKCAB44HEK87D5KXJCFGBQ04",
+            @"distance": @(1.1),
+            @"trip_data": @{ @"estimate_distance_arrival": @(3.2) },
+            @"fee": @{ @"total_fee": @(16000), @"total_pay": @(16000) },
+            @"service": @{ @"display_name": @"Green Bike", @"service_type": @"BIKE" },
+            @"path": @[ @{ @"type": @"PICK UP", @"short_address": @"50 Chùa Bộc" } ]
+        };
+        GSMSniffedOrder *bikeCloserOrd = [GSMOrderPayloadSniffer parseOrderFromJSONDictionary:bikeCloserJson sourceTag:@"TestV22D"];
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:bikeCloserOrd config:cfg outReason:&r22] == OrderActionTapAccept,
+                    "Passenger Bike MUST NOT be rejected by Express closer-dropoff rule");
+
+        // 22E: High-fare Express (62k >= 50k exempt) -> ACCEPT; with exempt=0 -> REJECT [X]
+        NSDictionary *expHighFareCloserJson = @{
+            @"id": @"01HKCAB44HEK87D5KXJCFGBQ05",
+            @"distance": @(1.4),
+            @"trip_data": @{ @"estimate_distance_arrival": @(2.8) },
+            @"fee": @{ @"total_fee": @(62000), @"total_pay": @(62000) },
+            @"service": @{ @"display_name": @"Siêu tốc", @"service_type": @"EXPRESS-ONDEMAND" },
+            @"path": @[ @{ @"type": @"PICK UP", @"short_address": @"88 Láng Hạ" } ]
+        };
+        GSMSniffedOrder *expHighFareOrd = [GSMOrderPayloadSniffer parseOrderFromJSONDictionary:expHighFareCloserJson sourceTag:@"TestV22E"];
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:expHighFareOrd config:cfg outReason:&r22] == OrderActionTapAccept,
+                    "Express 62k (>= 50k exemption) MUST ACCEPT even when delivery < pickup");
+        cfg.expressCloserExemptFareVND = 0;
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:expHighFareOrd config:cfg outReason:&r22] == OrderActionTapRejectX,
+                    "When expressCloserExemptFareVND=0, even 62k Express with delivery < pickup MUST REJECT [X]");
+        cfg.expressCloserExemptFareVND = 50000;
+
+        // 22F: Under AR Guard Recovery -> Soft-Reject Express (18k, 1.4km < 2.8km) overrides to ACCEPT to save >50% AR!
+        [scanner setActiveARRecoveryTier:ARRecoveryTierSoftBike effectiveARPct:54.0];
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:expCloserOrd config:cfg outReason:&r22] == OrderActionTapAccept,
+                    "During AR Guard Recovery, Express closer-dropoff Soft-Reject MUST relax to ACCEPT (reason=%s)", [r22 UTF8String]);
+        [scanner setActiveARRecoveryTier:ARRecoveryTierNormal effectiveARPct:-1.0];
+
+        // 22G: Express 2H GroupOrder using group_data.group_distance & group_data.trip_data.estimate_distance_arrival
+        NSDictionary *expGroupCloserJson = @{
+            @"group_data": @{
+                @"id": @"01HKCAB44HEK87D5KXJCFGBQ06",
+                @"group_distance": @(1.8),
+                @"trip_data": @{ @"estimate_distance_arrival": @(2.9) },
+                @"fee_data": @{ @"total_fee": @(35000), @"total_pay": @(35000) },
+                @"orders": @[
+                    @{ @"id": @"01HKCAB44HEK87D5KXJCFGBQ07", @"service": @{ @"display_name": @"Express 2H", @"service_type": @"EXPRESS-SAMEDAY" } }
+                ]
+            }
+        };
+        GSMSniffedOrder *expGroupCloserOrd = [GSMOrderPayloadSniffer parseOrderFromJSONDictionary:expGroupCloserJson sourceTag:@"TestV22G"];
+        ASSERT_TRUE(expGroupCloserOrd != nil && fabs(expGroupCloserOrd.serverDistanceKm - 1.8) < 0.01 && fabs(expGroupCloserOrd.pickupDistanceKm - 2.9) < 0.01,
+                    "GroupOrder must parse group_distance=1.8 and group_data.trip_data.estimate_distance_arrival=2.9 (got d=%.2f p=%.2f)",
+                    expGroupCloserOrd.serverDistanceKm, expGroupCloserOrd.pickupDistanceKm);
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:expGroupCloserOrd config:cfg outReason:&r22] == OrderActionTapAccept,
+                    "With expressCloserApplyToGroup=NO, Express 2H GroupOrder must stay protected (ACCEPT)");
+        cfg.expressCloserApplyToGroup = YES;
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:expGroupCloserOrd config:cfg outReason:&r22] == OrderActionTapRejectX,
+                    "With expressCloserApplyToGroup=YES, Express 2H GroupOrder with 1.8km < 2.9km MUST REJECT [X]");
+        cfg.expressCloserApplyToGroup = NO;
+
+        // 22H: OCR km & meter distance parser
+        ASSERT_TRUE(fabs([scanner extractDistanceKmFromString:@"2.8 km"] - 2.8) < 0.01 &&
+                    fabs([scanner extractDistanceKmFromString:@"1,4km"] - 1.4) < 0.01 &&
+                    fabs([scanner extractDistanceKmFromString:@"Cách 850 m"] - 0.85) < 0.01 &&
+                    fabs([scanner extractDistanceKmFromString:@"1 điểm giao • 750 m"] - 0.75) < 0.01 &&
+                    [scanner extractDistanceKmFromString:@"Diện tích 50 m2"] == 0.0,
+                    "extractDistanceKmFromString must parse km and m accurately and ignore m2");
 
         printf("==> Verification Suite Complete: %d passed, %d failed.\n", gPasses, gFailures);
         return (gFailures == 0) ? 0 : 1;
