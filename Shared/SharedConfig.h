@@ -7,7 +7,7 @@
 #ifdef MAP_RELAY_STANDALONE
 #define kAppBundleID            @"com.vn.utility.maprelay"
 #define kAppBundleFolderName    @"BanMapXanh.app"
-#define kCurrentDaemonVersion   @"5.5.2"
+#define kCurrentDaemonVersion   @"5.6.0"
 #define kConfigPlistPath        @"/var/mobile/Library/Preferences/com.vn.utility.maprelay.plist"
 #define kRuntimeStatePath       @"/var/mobile/Library/Preferences/com.vn.utility.maprelay.state.plist"
 #define kMapRelayQueuePath      @"/var/mobile/Library/Preferences/com.vn.utility.maprelay.maprelay.plist"
@@ -25,10 +25,11 @@
 #define kNotifyResetCounters    "com.vn.utility.maprelay.resetcnt"
 #define kNotifyDiagCapture      "com.vn.utility.maprelay.diag"
 #define kNotifySendMapRelay     "com.vn.utility.maprelay.maprelay"
+#define kNotifySyncARStats      "com.vn.utility.maprelay.syncar"
 #else
 #define kAppBundleID            @"com.vn.utility.batterycheck"
 #define kAppBundleFolderName    @"PinNhietDo.app"
-#define kCurrentDaemonVersion   @"5.5.2"
+#define kCurrentDaemonVersion   @"5.6.0"
 #define kConfigPlistPath        @"/var/mobile/Library/Preferences/com.vn.utility.batterycheck.plist"
 #define kRuntimeStatePath       @"/var/mobile/Library/Preferences/com.vn.utility.batterycheck.state.plist"
 #define kMapRelayQueuePath      @"/var/mobile/Library/Preferences/com.vn.utility.batterycheck.maprelay.plist"
@@ -46,6 +47,7 @@
 #define kNotifyResetCounters    "com.vn.utility.batterycheck.resetcnt"
 #define kNotifyDiagCapture      "com.vn.utility.batterycheck.diag"
 #define kNotifySendMapRelay     "com.vn.utility.batterycheck.maprelay"
+#define kNotifySyncARStats      "com.vn.utility.batterycheck.syncar"
 #endif
 
 #define kMapRelayViewerBaseURL  @"https://lewe2k6.github.io/vfauto/map.html"
@@ -65,6 +67,12 @@ typedef NS_ENUM(NSInteger, CoordMode) {
     CoordModeFixedManual       = 1
 };
 
+typedef NS_ENUM(NSInteger, ARRecoveryTier) {
+    ARRecoveryTierNormal       = 0, // Safe AR (>= exitPct): apply full Bike & Food filters normally
+    ARRecoveryTierSoftBike     = 1, // Tier 1 Recovery (critPct < AR <= enterPct, filterBike ON): relax short Passenger Bike first (<= maxBikeKm)
+    ARRecoveryTierSoftAllClean = 2  // Tier 2 Critical Recovery (AR <= critPct, or filterBike OFF): relax Bike + clean Food (ALWAYS keep Tier 1 Hard Rejects: TTTM/Chain/>8k/LongChau!)
+};
+
 @interface InstalledAppInfo : NSObject
 @property (nonatomic, copy) NSString *bundleID;
 @property (nonatomic, copy) NSString *displayName;
@@ -81,6 +89,15 @@ typedef NS_ENUM(NSInteger, CoordMode) {
 @property (nonatomic, copy)   NSString *daemonBinaryPath;  // Tracks active TrollStore UUID bundle path
 @property (nonatomic, copy)   NSString *lastRelayedSummary;// Latest coordinates/address beamed to peer phone
 @property (nonatomic, assign) double lastRelayedEpoch;
+
+// Acceptance-Rate (AR > 50%) Guard live state (persisted across worker restarts & synced with GSM 3.20.0)
+@property (nonatomic, assign) BOOL arRecoveryActive;         // Hysteresis latch (enters <= arEnterPct, exits >= arExitPct)
+@property (nonatomic, assign) ARRecoveryTier arRecoveryTier; // 0=Normal, 1=SoftBike, 2=SoftAllClean
+@property (nonatomic, assign) double arEffectivePct;         // Effective AR % (-1.0 when 0/0 and no server sync)
+@property (nonatomic, assign) double arServerPct;            // Passive server acceptance_rate from GSM 3.20.0 Statistics/DriverIndex (-1.0 if none)
+@property (nonatomic, assign) double arServerSyncEpoch;      // Wall-clock epoch when arServerPct was last observed
+@property (nonatomic, copy)   NSString *arServerRank;        // DriverIndexRank ("excellent"/"good"/"standard"/"improve"/"risk")
+@property (nonatomic, copy)   NSString *arTrackingDateYMD;   // Local YYYY-MM-DD for optional daily auto-reset
 
 + (instancetype)loadState;
 - (void)saveStateAndNotify:(BOOL)sendNotify;
@@ -105,6 +122,17 @@ typedef NS_ENUM(NSInteger, CoordMode) {
 @property (nonatomic, copy)   NSString *foodChainKeywords;     // Editable CSV keywords for long-queue chains
 @property (nonatomic, assign) BOOL foodAcceptLongDistance;     // Default YES ("Một trong hai": clean shop accepts if Price >= min OR Distance > threshold)
 @property (nonatomic, assign) double minFoodDistanceKm;        // Default 3.0 km (Pickup -> Dropoff motorbike road distance)
+
+// 1C. Acceptance-Rate Guard (>50% AR Protection — Smart Auto-Recovery Type A + Anti-Streak Offline)
+@property (nonatomic, assign) BOOL arGuardEnabled;             // Default YES (Auto-relax soft filters to protect AR > 50%, always keep Tier 1 Hard Rejects)
+@property (nonatomic, assign) NSInteger arEnterPct;            // Default 55% (Enter Recovery when AR <= arEnterPct)
+@property (nonatomic, assign) NSInteger arExitPct;             // Default 60% (Exit Recovery only when AR >= arExitPct — Hysteresis)
+@property (nonatomic, assign) NSInteger arCriticalPct;         // Default 52% (Tier 2 Critical: also relax clean Food shops when <= arCriticalPct)
+@property (nonatomic, assign) double arRecoveryMaxBikeKm;      // Default 6.0 km (0 = any km; Tier 1 Recovery only relaxes short Bike <= 6.0 km)
+@property (nonatomic, assign) BOOL arAntiStreakOfflineEnabled; // Default YES (Auto-offline brief cooldown on >=2 consecutive [X] in 3m or [X] near floor)
+@property (nonatomic, assign) NSInteger arAntiStreakPauseSec;  // Default 90s (Cooldown duration to break spam-reject streaks)
+@property (nonatomic, assign) BOOL arAutoResetDaily;           // Default YES (Auto-reset local AR counter at 00:00 each day)
+
 @property (nonatomic, assign) BOOL smartCoolMode;              // Default YES (0% OCR/GPU when outside driver app / locked)
 @property (nonatomic, assign) BOOL statusPillHUDEnabled;       // Default YES (Read-only 0%-touch status pill at x=215..307, y=2..18pt)
 @property (nonatomic, assign) NSInteger tapVerifyRetries;      // Default 2 (closed-loop tap retries if popup remains)

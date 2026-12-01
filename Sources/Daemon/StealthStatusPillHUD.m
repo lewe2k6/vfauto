@@ -44,6 +44,7 @@
         _activeToastText        = nil;
         _activeToastIsAccept    = YES;
         _activeToastExpireEpoch = 0.0;
+        _currentAREffectivePct  = -1.0;
     }
     return self;
 }
@@ -464,12 +465,48 @@
         }
     } else {
         switch (mode) {
-            case StealthPillModeScanning:
-                displayText = [NSString stringWithFormat:@"CANH %ld/%ld", (long)acceptedCount, (long)rejectedCount];
+            case StealthPillModeScanning: {
+                NSInteger total = MAX(0, acceptedCount) + MAX(0, rejectedCount);
+                if (total > 0) {
+                    double pct = (_currentAREffectivePct >= 0.0)
+                        ? _currentAREffectivePct
+                        : (100.0 * (double)MAX(0, acceptedCount) / (double)total);
+                    displayText = [NSString stringWithFormat:@"%ld/%ld • %.0f%%",
+                                   (long)acceptedCount, (long)rejectedCount, pct];
+                } else if (_currentAREffectivePct >= 0.0) {
+                    displayText = [NSString stringWithFormat:@"CANH • %.0f%%", _currentAREffectivePct];
+                } else {
+                    displayText = @"CANH 0/0";
+                }
                 bgR = 0.05; bgG = 0.08; bgB = 0.11; bgA = 0.88;
                 bdR = 0.00; bdG = 0.88; bdB = 0.48;
                 dtR = 0.00; dtG = 0.92; dtB = 0.48;
                 break;
+            }
+
+            case StealthPillModeARRecoverySoft: {
+                NSInteger total = MAX(0, acceptedCount) + MAX(0, rejectedCount);
+                double pct = (_currentAREffectivePct >= 0.0)
+                    ? _currentAREffectivePct
+                    : (total > 0 ? (100.0 * (double)MAX(0, acceptedCount) / (double)total) : 55.0);
+                displayText = [NSString stringWithFormat:@"CỨU AR %.0f%%", pct];
+                bgR = 0.18; bgG = 0.12; bgB = 0.02; bgA = 0.92;
+                bdR = 1.00; bdG = 0.76; bdB = 0.08;
+                dtR = 1.00; dtG = 0.82; dtB = 0.12;
+                break;
+            }
+
+            case StealthPillModeARRecoveryCrit: {
+                NSInteger total = MAX(0, acceptedCount) + MAX(0, rejectedCount);
+                double pct = (_currentAREffectivePct >= 0.0)
+                    ? _currentAREffectivePct
+                    : (total > 0 ? (100.0 * (double)MAX(0, acceptedCount) / (double)total) : 50.0);
+                displayText = [NSString stringWithFormat:@"AR %.0f%% GẤP", pct];
+                bgR = 0.28; bgG = 0.06; bgB = 0.05; bgA = 0.93;
+                bdR = 1.00; bdG = 0.34; bdB = 0.22;
+                dtR = 1.00; dtG = 0.38; dtB = 0.25;
+                break;
+            }
 
             case StealthPillModeActiveTrip:
                 displayText = @"TRONG CUỐC";

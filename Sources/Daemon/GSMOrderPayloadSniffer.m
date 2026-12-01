@@ -136,6 +136,11 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
     NSMutableSet<NSString *> *_seenPartnerProbeKeys;
     NSMutableArray<NSString *> *_seenPartnerProbeLRU;
     NSMutableArray<GSMSniffedOrder *> *_pendingPartnerProbes;
+
+    // Passive GSM 3.20.0 Statistics / DriverIndexInfo acceptance_rate probe
+    void (^_driverStatsProbeHandler)(double acceptanceRatePct, NSString *rankRaw, NSString *sourceTag);
+    NSString *_lastDriverStatsSig;
+    NSMutableArray<NSDictionary *> *_pendingDriverStatsProbes;
 }
 
 + (instancetype)sharedSniffer {
@@ -165,6 +170,8 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
         _seenPartnerProbeKeys = [NSMutableSet setWithCapacity:96];
         _seenPartnerProbeLRU  = [NSMutableArray arrayWithCapacity:96];
         _pendingPartnerProbes = [NSMutableArray arrayWithCapacity:8];
+        _lastDriverStatsSig   = nil;
+        _pendingDriverStatsProbes = [NSMutableArray arrayWithCapacity:4];
     }
     return self;
 }
@@ -1058,9 +1065,10 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
         }
     } else if ([obj isKindOfClass:[NSDictionary class]]) {
         NSDictionary *dict = (NSDictionary *)obj;
-        // Prioritize known MDStorage keys first
+        // Prioritize known MDStorage keys first (GSM 3.20.0 renamed tripRequestOrderHandled -> tripRequestOrderHistory)
         NSArray<NSString *> *priorityKeys = @[
             @"tripRequestOngoingHandler",
+            @"tripRequestOrderHistory",
             @"tripRequestOrderHandled",
             @"rideConnectingOrderID",
             @"handleRideConnectingOrderID",
@@ -1196,6 +1204,197 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
     }
 }
 
++ (BOOL)extractDoubleValueFromStatsObj:(id)raw outValue:(double *)outVal {
+    if (!raw || [raw isKindOfClass:[NSNull class]]) return NO;
+    if ([raw isKindOfClass:[NSDictionary class]]) {
+        NSDictionary *sub = (NSDictionary *)raw;
+        for (NSString *k in @[@"value", @"rate", @"percent", @"percentage", @"current"]) {
+            if ([self extractDoubleValueFromStatsObj:sub[k] outValue:outVal]) return YES;
+        }
+        return NO;
+    }
+    if ([raw isKindOfClass:[NSNumber class]]) {
+        double v = [raw doubleValue];
+        if (isfinite(v) && v >= 0.0 && v <= 100.0) {
+            if (outVal) *outVal = v;
+            return YES;
+        }
+        return NO;
+    }
+    if ([raw isKindOfClass:[NSString class]]) {
+        NSString *s = [(NSString *)raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        s = [s stringByReplacingOccurrencesOfString:@"%" withString:@""];
+        s = [s stringByReplacingOccurrencesOfString:@"," withString:@"."];
+        if (s.length == 0 || s.length > 16) return NO;
+        NSScanner *sc = [NSScanner scannerWithString:s];
+        double v = 0.0;
+        if ([sc scanDouble:&v] && isfinite(v) && v >= 0.0 && v <= 100.0) {
+            if (outVal) *outVal = v;
+            return YES;
+        }
+    }
+    return NO;
+}
+
++ (BOOL)parseDriverStatsFromJSONDictionary:(NSDictionary *)rootDict
+                      outAcceptanceRatePct:(double *)outPct
+                                   outRank:(NSString * __strong *)outRank {
+    if (![rootDict isKindOfClass:[NSDictionary class]]) return NO;
+
+    NSMutableArray<NSDictionary *> *scopes = [NSMutableArray arrayWithCapacity:6];
+    NSDictionary *base = [rootDict[@"data"] isKindOfClass:[NSDictionary class]] ? rootDict[@"data"] : rootDict;
+    [scopes addObject:base];
+    for (NSString *subKey in @[@"current_period", @"currentPeriod", @"driver_index", @"driverIndex", @"statistics", @"index_info", @"rank_info"]) {
+        if ([base[subKey] isKindOfClass:[NSDictionary class]]) {
+            [scopes addObject:base[subKey]];
+        }
+    }
+    if (base != rootDict) {
+        [scopes addObject:rootDict];
+    }
+
+    double rawRate = -1.0;
+    BOOL hasStatsContext = NO;
+    NSString *rankStr = @"";
+
+    for (NSDictionary *sc in scopes) {
+        if (sc[@"completion_rate"] || sc[@"cancel_rate"] || sc[@"cancellation_rate"] ||
+            sc[@"rank"] || sc[@"status_level"] || sc[@"projected_rank"] ||
+            sc[@"percentile"] || sc[@"percentile_text"] || sc[@"current_period"] ||
+            sc[@"total_trip"] || sc[@"total_trips"] || sc[@"total_order"] || sc[@"total_orders"]) {
+            hasStatsContext = YES;
+        }
+        if (rankStr.length == 0) {
+            for (NSString *rk in @[@"rank", @"status_level", @"statusLevel", @"projected_rank", @"projectedRank", @"rank_type"]) {
+                id rv = sc[rk];
+                if ([rv isKindOfClass:[NSString class]] && [(NSString *)rv length] > 0 && [(NSString *)rv length] <= 32) {
+                    rankStr = [(NSString *)rv lowercaseString];
+                    break;
+                }
+            }
+        }
+        if (rawRate < 0.0) {
+            for (NSString *ak in @[@"acceptance_rate", @"acceptanceRate", @"diagnostic_acceptance_rate", @"diagnosticAcceptanceRate"]) {
+                double v = 0.0;
+                if ([self extractDoubleValueFromStatsObj:sc[ak] outValue:&v]) {
+                    // Reject bare 0.0 unless sibling driver-stats/DriverIndex fields confirm this is a real stats payload
+                    if (v > 0.0 || hasStatsContext || [sc[ak] isKindOfClass:[NSDictionary class]]) {
+                        rawRate = v;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    if (rawRate < 0.0) return NO;
+    // Normalize 0..1 ratio (e.g. 0.625 -> 62.5%) vs 0..100 percentage (e.g. 62.5 -> 62.5%)
+    double pct = (rawRate > 0.0 && rawRate <= 1.0) ? (rawRate * 100.0) : rawRate;
+    if (!isfinite(pct) || pct < 0.0 || pct > 100.0) return NO;
+
+    if (outPct)  *outPct  = pct;
+    if (outRank) *outRank = rankStr ?: @"";
+    return YES;
+}
+
+- (void)setDriverStatsProbeHandler:(void (^)(double acceptanceRatePct, NSString *rankRaw, NSString *sourceTag))handler {
+    [_lock lock];
+    _driverStatsProbeHandler = [handler copy];
+    if (!handler) {
+        _lastDriverStatsSig = nil;
+        [_pendingDriverStatsProbes removeAllObjects];
+    }
+    [_lock unlock];
+}
+
+- (void)scanDriverStatsAroundOffsetLocked:(size_t)hitOffset
+                                 inBuffer:(const uint8_t *)buf
+                                   length:(size_t)bufLen
+                                sourceTag:(NSString *)sourceTag {
+    if (!_driverStatsProbeHandler || !buf || bufLen < 32 || hitOffset >= bufLen) return;
+
+    size_t minScan = (hitOffset > 16384) ? (hitOffset - 16384) : 0;
+    size_t textStart = hitOffset;
+    while (textStart > minScan && isLikelyJSONTextByte(buf[textStart - 1])) {
+        textStart--;
+    }
+
+    for (size_t pos = textStart; pos <= hitOffset; pos++) {
+        if (buf[pos] != '{') continue;
+        size_t look = pos + 1;
+        while (look < bufLen && (buf[look] == ' ' || buf[look] == '\n' || buf[look] == '\r' || buf[look] == '\t')) look++;
+        if (look >= bufLen || buf[look] != '"') continue;
+
+        int depth = 0;
+        BOOL inString = NO, escaped = NO;
+        size_t maxEnd = MIN(bufLen, pos + 32768);
+        size_t endPos = 0;
+        for (size_t cur = pos; cur < maxEnd; cur++) {
+            uint8_t c = buf[cur];
+            if (!isLikelyJSONTextByte(c)) break;
+            if (inString) {
+                if (escaped) escaped = NO;
+                else if (c == '\\') escaped = YES;
+                else if (c == '"') inString = NO;
+            } else {
+                if (c == '"') inString = YES;
+                else if (c == '{') depth++;
+                else if (c == '}') {
+                    depth--;
+                    if (depth == 0) {
+                        endPos = cur;
+                        break;
+                    }
+                }
+            }
+        }
+        if (endPos <= hitOffset || (endPos - pos) < 20) continue;
+
+        NSData *slice = [NSData dataWithBytesNoCopy:(void *)(buf + pos) length:(endPos - pos + 1) freeWhenDone:NO];
+        id jsonObj = [NSJSONSerialization JSONObjectWithData:slice options:0 error:nil];
+        if (![jsonObj isKindOfClass:[NSDictionary class]]) continue;
+
+        double pct = -1.0;
+        NSString *rank = @"";
+        if ([GSMOrderPayloadSniffer parseDriverStatsFromJSONDictionary:(NSDictionary *)jsonObj
+                                                  outAcceptanceRatePct:&pct
+                                                               outRank:&rank]) {
+            NSString *sig = [NSString stringWithFormat:@"%.1f|%@", pct, rank ?: @""];
+            if (![_lastDriverStatsSig isEqualToString:sig]) {
+                _lastDriverStatsSig = sig;
+                if (_pendingDriverStatsProbes.count < 4) {
+                    [_pendingDriverStatsProbes addObject:@{
+                        @"pct": @(pct),
+                        @"rank": rank ?: @"",
+                        @"src": sourceTag ?: @"WAL"
+                    }];
+                }
+            }
+            return;
+        }
+    }
+}
+
+- (void)flushPendingDriverStatsProbes {
+    NSArray<NSDictionary *> *batch = nil;
+    void (^handler)(double, NSString *, NSString *) = nil;
+    [_lock lock];
+    if (_pendingDriverStatsProbes.count > 0 && _driverStatsProbeHandler) {
+        batch = [_pendingDriverStatsProbes copy];
+        [_pendingDriverStatsProbes removeAllObjects];
+        handler = _driverStatsProbeHandler;
+    } else if (_pendingDriverStatsProbes.count > 0) {
+        [_pendingDriverStatsProbes removeAllObjects];
+    }
+    [_lock unlock];
+
+    if (handler && batch.count > 0) {
+        for (NSDictionary *ev in batch) {
+            handler([ev[@"pct"] doubleValue], ev[@"rank"] ?: @"", ev[@"src"] ?: @"WAL");
+        }
+    }
+}
+
 - (void)scanRawBuffer:(const uint8_t *)buf
                length:(size_t)len
          targetULIDs:(NSArray<NSString *> *)targetULIDs
@@ -1275,6 +1474,24 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
                 }
             }
             size_t adv = (size_t)(hit - cur) + needleLen;
+            cur += adv;
+            rem -= adv;
+        }
+    }
+
+    // 1C. Passive GSM 3.20.0 Statistics / DriverIndexInfo acceptance_rate scan (only when handler attached)
+    if (_driverStatsProbeHandler) {
+        static const char *kARNeedle = "acceptance_rate\"";
+        const size_t kARLen = 16;
+        const uint8_t *cur = buf;
+        size_t rem = len;
+        int arHits = 0;
+        while (rem >= kARLen && arHits < 8) {
+            const uint8_t *hit = (const uint8_t *)memmem(cur, rem, kARNeedle, kARLen);
+            if (!hit) break;
+            arHits++;
+            [self scanDriverStatsAroundOffsetLocked:(size_t)(hit - buf) inBuffer:buf length:len sourceTag:sourceTag];
+            size_t adv = (size_t)(hit - cur) + kARLen;
             cur += adv;
             rem -= adv;
         }
@@ -1994,6 +2211,7 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
                 }
 
                 [self flushPendingPartnerProbes];
+                [self flushPendingDriverStatsProbes];
 
                 if (ambushToFire || orderToFire) {
                     evtCopy(ambushToFire, orderToFire);

@@ -41,6 +41,7 @@
 @property (nonatomic, copy)   NSString *dropoffSubtitle;
 @property (nonatomic, copy)   NSString *orderFingerprint;
 @property (nonatomic, copy)   NSString *configSignature;
+@property (nonatomic, assign) BOOL isARRecoveryOverride;
 @end
 
 @implementation PreEvaluatedOrderEntry
@@ -59,6 +60,8 @@
     NSString *_cachedExpressNoteKwSource;
     NSArray<NSString *> *_cachedExpressNoteKwNorms;
     NSArray<NSString *> *_cachedExpressNoteKwDisplays;
+    ARRecoveryTier _activeARTier;
+    double _activeARPct;
 }
 
 + (instancetype)sharedScanner {
@@ -80,6 +83,8 @@
         _preEvalLock  = [[NSLock alloc] init];
         _preEvalCache = [[NSMutableDictionary alloc] initWithCapacity:16];
         _preEvalLRU   = [[NSMutableArray alloc] initWithCapacity:16];
+        _activeARTier = ARRecoveryTierNormal;
+        _activeARPct  = -1.0;
         _thousandsFareRegex = [NSRegularExpression regularExpressionWithPattern:@"(?:^|[^0-9])([1-9][0-9]{0,2})[., ]([0-9]{3})"
                                                                         options:0
                                                                           error:nil];
@@ -104,11 +109,29 @@
 - (NSInteger)extractFareVNDFromString:(NSString *)str {
     if (!str || str.length < 4) return 0;
 
-    NSString *norm = NormalizeVNText(str);
+    NSString *trimmed = [str stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (trimmed.length < 4) return 0;
+    // Reject GSM 3.20.0 PopupNetIncomeView labelIncentive / promo / bonus deltas like "+50.000đ" or "-15.000đ"
+    unichar firstCh = [trimmed characterAtIndex:0];
+    if (firstCh == '+' || firstCh == '-') {
+        return 0;
+    }
+
+    NSString *norm = NormalizeVNText(trimmed);
     if ([norm containsString:@"km"] ||
         [norm containsString:@"diem"] ||
         [norm containsString:@"phut"] ||
-        [norm containsString:@"giay"]) {
+        [norm containsString:@"giay"] ||
+        [norm containsString:@"thuong"] ||
+        [norm containsString:@"nhiem vu"] ||
+        [norm containsString:@"khuyen mai"] ||
+        [norm containsString:@"ho tro"] ||
+        [norm containsString:@"voucher"] ||
+        [norm containsString:@"giam gia"] ||
+        [norm containsString:@"tich diem"] ||
+        [norm containsString:@"hoan tien"] ||
+        [norm containsString:@"bonus"] ||
+        [norm containsString:@"incentive"]) {
         return 0;
     }
 
@@ -391,9 +414,111 @@
 
 #pragma mark - Pre-Evaluation Decision Cache & Dual-Strip Micro-OCR (~15ms, 5 Anti-Mis-Tap Locks)
 
+#pragma mark - Acceptance-Rate (AR > 50%) Guard State Machine
+
++ (BOOL)computeARRecoveryWithAccepted:(NSInteger)accepted
+                             rejected:(NSInteger)rejected
+                          serverARPct:(double)serverARPct
+                         serverAgeSec:(double)serverAgeSec
+                    wasRecoveryActive:(BOOL)wasRecoveryActive
+                               config:(FilterConfig *)config
+                      outEffectivePct:(double *)outEffectivePct
+                              outTier:(ARRecoveryTier *)outTier {
+    NSInteger acc   = MAX(0, accepted);
+    NSInteger rej   = MAX(0, rejected);
+    NSInteger total = acc + rej;
+    double localPct = (total > 0) ? (100.0 * (double)acc / (double)total) : -1.0;
+
+    BOOL hasFreshServer = (isfinite(serverARPct) &&
+                           serverARPct >= 0.0 && serverARPct <= 100.0 &&
+                           serverAgeSec >= 0.0 && serverAgeSec <= 1800.0);
+
+    double effPct = localPct;
+    if (hasFreshServer) {
+        if (total == 0) {
+            effPct = serverARPct;
+        } else if (serverARPct + 3.0 < localPct) {
+            // Protective bias: if GSM 3.20.0 server reports a meaningfully lower AR than our local counter
+            // (e.g. rejects happened before daemon started), use server AR immediately so we don't breach 50%!
+            effPct = serverARPct;
+        }
+    }
+
+    if (outEffectivePct) *outEffectivePct = effPct;
+
+    if (!config || !config.arGuardEnabled) {
+        if (outTier) *outTier = ARRecoveryTierNormal;
+        return NO;
+    }
+
+    if (total == 0 && !hasFreshServer) {
+        if (outTier) *outTier = ARRecoveryTierNormal;
+        return NO;
+    }
+
+    NSInteger enterPct = MAX(50, MIN(85, config.arEnterPct > 0 ? config.arEnterPct : 55));
+    NSInteger exitPct  = MAX(enterPct + 2, MIN(95, config.arExitPct > 0 ? config.arExitPct : 60));
+    NSInteger critPct  = MAX(45, MIN(enterPct, config.arCriticalPct > 0 ? config.arCriticalPct : 52));
+
+    // Cold-start & balance protection:
+    // - At 0/1 (first order rejected), rej > acc -> enters Recovery so 2nd order pulls back up.
+    // - Exits Recovery ONLY when effPct >= exitPct AND (total == 0 || acc > rej).
+    BOOL deficitBalance = (total > 0 && rej > acc);
+    BOOL nonPositiveBal = (total > 0 && acc <= rej);
+
+    BOOL recoveryActive = NO;
+    if (wasRecoveryActive) {
+        recoveryActive = (effPct < (double)exitPct) || nonPositiveBal;
+    } else {
+        recoveryActive = (effPct <= (double)enterPct) || deficitBalance;
+    }
+
+    ARRecoveryTier tier = ARRecoveryTierNormal;
+    if (recoveryActive) {
+        if (effPct <= (double)critPct) {
+            tier = ARRecoveryTierSoftAllClean;
+        } else if (config.filterBikeEnabled) {
+            // Tier 1: relax short Passenger Bike first (7-10 min rides recover AR 3x faster than Food!)
+            tier = ARRecoveryTierSoftBike;
+        } else {
+            // Passenger Bike is already unfiltered -> relax clean Food shops (Tier 1 Hard Rejects remain LOCKED!)
+            tier = ARRecoveryTierSoftAllClean;
+        }
+    }
+
+    if (outTier) *outTier = tier;
+    return recoveryActive;
+}
+
+- (void)setActiveARRecoveryTier:(ARRecoveryTier)tier effectiveARPct:(double)effectivePct {
+    [_preEvalLock lock];
+    if (_activeARTier != tier) {
+        _activeARTier = tier;
+        [_preEvalCache removeAllObjects];
+        [_preEvalLRU removeAllObjects];
+    }
+    _activeARPct = effectivePct;
+    [_preEvalLock unlock];
+}
+
+- (ARRecoveryTier)activeARRecoveryTier {
+    [_preEvalLock lock];
+    ARRecoveryTier t = _activeARTier;
+    [_preEvalLock unlock];
+    return t;
+}
+
+- (double)activeAREffectivePct {
+    [_preEvalLock lock];
+    double p = _activeARPct;
+    [_preEvalLock unlock];
+    return p;
+}
+
 - (NSString *)configSignatureForConfig:(FilterConfig *)config {
     if (!config) return @"nil";
-    return [NSString stringWithFormat:@"%d|%d|%d|%ld|%d|%lu|%d|%ld|%d|%d|%ld|%d|%.2f|%lu|%lu",
+    ARRecoveryTier curTier = [self activeARRecoveryTier];
+    return [NSString stringWithFormat:@"%d|%d|%d|%ld|%d|%lu|%d|%ld|%d|%d|%ld|%d|%.2f|%lu|%lu|%d|%ld|%.1f",
             config.autoAcceptBike ? 1 : 0,
             config.filterBikeEnabled ? 1 : 0,
             config.rejectAllBike ? 1 : 0,
@@ -408,7 +533,10 @@
             config.foodAcceptLongDistance ? 1 : 0,
             config.minFoodDistanceKm,
             (unsigned long)(config.foodMallKeywords.hash),
-            (unsigned long)(config.foodChainKeywords.hash)];
+            (unsigned long)(config.foodChainKeywords.hash),
+            config.arGuardEnabled ? 1 : 0,
+            (long)curTier,
+            config.arRecoveryMaxBikeKm];
 }
 
 - (NSString *)matchedBlockedExpressNoteInSniffedOrder:(GSMSniffedOrder *)sniffed
@@ -496,9 +624,18 @@ static inline NSString *discountNoteForSniffed(GSMSniffedOrder *s) {
     return [NSString stringWithFormat:@" [gốc, sau mã %ldđ]", (long)afterPromo];
 }
 
+static inline NSString *arBadgeTag(ARRecoveryTier tier, double effPct) {
+    NSString *pctStr = (effPct >= 0.0) ? [NSString stringWithFormat:@"%.0f%%", effPct] : @"<55%";
+    return (tier == ARRecoveryTierSoftAllClean)
+        ? [NSString stringWithFormat:@"[CỨU AR GẤP %@]", pctStr]
+        : [NSString stringWithFormat:@"[CỨU AR %@]", pctStr];
+}
+
 - (OrderActionType)evaluateNonFoodActionForSniffedOrder:(GSMSniffedOrder *)sniffed
                                                  config:(FilterConfig *)config
-                                              outReason:(NSString * __strong *)outReason {
+                                              outReason:(NSString * __strong *)outReason
+                                outIsARRecoveryOverride:(BOOL *)outAROverride {
+    if (outAROverride) *outAROverride = NO;
     if (!sniffed || !config || sniffed.isGreenFood) {
         if (outReason) *outReason = @"";
         return OrderActionNone;
@@ -510,7 +647,7 @@ static inline NSString *discountNoteForSniffed(GSMSniffedOrder *s) {
         ? sniffed.serviceDisplayName
         : (sniffed.isPassengerBike ? @"Green Bike" : @"Green Express");
 
-    // 1. Express Blocked Note check (Long Châu) — never applies to Passenger Bike
+    // 1. Express Blocked Note check (Long Châu — Tier 1 HARD REJECT, NEVER overridden by AR Recovery!)
     if (!sniffed.isPassengerBike) {
         NSString *blockedNoteKw = [self matchedBlockedExpressNoteInSniffedOrder:sniffed config:config];
         if (blockedNoteKw.length > 0) {
@@ -525,6 +662,41 @@ static inline NSString *discountNoteForSniffed(GSMSniffedOrder *s) {
 
     // 2. Passenger Bike ("Không chở người") Price Filter — NEVER affects Express parcel delivery!
     if (sniffed.isPassengerBike && config.filterBikeEnabled) {
+        ARRecoveryTier arTier = config.arGuardEnabled ? [self activeARRecoveryTier] : ARRecoveryTierNormal;
+        double arPct          = [self activeAREffectivePct];
+
+        // Would this Bike order normally be soft-rejected?
+        BOOL wouldSoftReject = config.rejectAllBike || (fare > 0 && fare < config.minBikePriceVND);
+        if (arTier != ARRecoveryTierNormal) {
+            BOOL kmAllowsRecovery = YES;
+            if (arTier == ARRecoveryTierSoftBike &&
+                config.arRecoveryMaxBikeKm > 0.5 &&
+                sniffed.serverDistanceKm > 0.1 &&
+                sniffed.serverDistanceKm > config.arRecoveryMaxBikeKm) {
+                kmAllowsRecovery = NO;
+            }
+            if (kmAllowsRecovery) {
+                if (!config.autoAcceptBike) {
+                    if (outReason) *outReason = [NSString stringWithFormat:@"%@ %@ (Tự nhận đang TẮT)", arBadgeTag(arTier, arPct), svcLabel];
+                    return OrderActionSkipDisabled;
+                }
+                if (wouldSoftReject || fare <= 0) {
+                    if (outAROverride) *outAROverride = YES;
+                    if (outReason) {
+                        NSString *kmNote = (sniffed.serverDistanceKm > 0.1)
+                            ? [NSString stringWithFormat:@" • %.1fkm", sniffed.serverDistanceKm]
+                            : @"";
+                        *outReason = (fare > 0)
+                            ? [NSString stringWithFormat:@"%@ %@ (%ldđ%@%@) -> NHẬN KÉO TỈ LỆ",
+                               arBadgeTag(arTier, arPct), svcLabel, (long)fare, discNote, kmNote]
+                            : [NSString stringWithFormat:@"%@ %@%@ -> NHẬN KÉO TỈ LỆ",
+                               arBadgeTag(arTier, arPct), svcLabel, kmNote];
+                    }
+                    return OrderActionTapAccept;
+                }
+            }
+        }
+
         if (config.rejectAllBike) {
             if (outReason) {
                 *outReason = (fare > 0)
@@ -539,8 +711,13 @@ static inline NSString *discountNoteForSniffed(GSMSniffedOrder *s) {
         }
         if (fare < config.minBikePriceVND) {
             if (outReason) {
-                *outReason = [NSString stringWithFormat:@"%@ (%ldđ%@ < %ldđ - Không chở người) -> BẤM [X]",
-                              svcLabel, (long)fare, discNote, (long)config.minBikePriceVND];
+                NSString *farNote = (arTier == ARRecoveryTierSoftBike &&
+                                     config.arRecoveryMaxBikeKm > 0.5 &&
+                                     sniffed.serverDistanceKm > config.arRecoveryMaxBikeKm)
+                    ? [NSString stringWithFormat:@" | %.1fkm > %.1fkm cứu AR", sniffed.serverDistanceKm, config.arRecoveryMaxBikeKm]
+                    : @"";
+                *outReason = [NSString stringWithFormat:@"%@ (%ldđ%@ < %ldđ - Không chở người%@) -> BẤM [X]",
+                              svcLabel, (long)fare, discNote, (long)config.minBikePriceVND, farNote];
             }
             return OrderActionTapRejectX;
         }
@@ -569,6 +746,109 @@ static inline NSString *discountNoteForSniffed(GSMSniffedOrder *s) {
     return OrderActionTapAccept;
 }
 
+- (OrderActionType)evaluateNonFoodActionForSniffedOrder:(GSMSniffedOrder *)sniffed
+                                                 config:(FilterConfig *)config
+                                              outReason:(NSString * __strong *)outReason {
+    return [self evaluateNonFoodActionForSniffedOrder:sniffed config:config outReason:outReason outIsARRecoveryOverride:NULL];
+}
+
+- (OrderActionType)evaluateGreenFoodSniffedOrder:(GSMSniffedOrder *)sniffed
+                                          config:(FilterConfig *)config
+                                       outReason:(NSString * __strong *)outReason
+                         outIsARRecoveryOverride:(BOOL *)outAROverride {
+    if (outAROverride) *outAROverride = NO;
+    if (!sniffed || !config || !sniffed.isGreenFood) {
+        if (outReason) *outReason = @"";
+        return OrderActionNone;
+    }
+
+    NSInteger fare     = resolvedOriginalFareFromSniffed(sniffed);
+    NSString *discNote = discountNoteForSniffed(sniffed);
+    NSString *sName    = sniffed.pickupName ?: @"";
+    NSString *sShort   = sniffed.pickupShortAddress ?: @"";
+    NSString *pTit     = (sName.length > 0 && sShort.length > 0 && ![sShort.lowercaseString containsString:sName.lowercaseString])
+        ? [NSString stringWithFormat:@"%@ - %@", sName, sShort]
+        : (sShort.length > 0 ? sShort : sName);
+    NSString *pSub     = sniffed.pickupFullAddress ?: pTit;
+    NSString *dTit     = sniffed.dropoffShortAddress ?: (sniffed.dropoffName ?: @"");
+    NSString *dSub     = sniffed.dropoffFullAddress ?: dTit;
+
+    ARRecoveryTier arTier = config.arGuardEnabled ? [self activeARRecoveryTier] : ARRecoveryTierNormal;
+    double arPct          = [self activeAREffectivePct];
+    BOOL allowCleanFoodAR = (arTier == ARRecoveryTierSoftAllClean);
+
+    if (config.rejectAllFood && !allowCleanFoodAR) {
+        NSString *foodTag = sniffed.serviceDisplayName.length > 0 ? sniffed.serviceDisplayName : @"Food";
+        if (outReason) {
+            *outReason = [NSString stringWithFormat:@"Green Food [%@] (Chế độ Hủy sạch Food) -> BẤM [X]", foodTag];
+        }
+        return OrderActionTapRejectX;
+    }
+
+    if (fare <= 0 && !allowCleanFoodAR) {
+        if (outReason) *outReason = @"Đang chờ giá đơn Green Food...";
+        return OrderActionWaitRetryPrice;
+    }
+
+    // Run Gate 1 (TTTM / Basement / Crowded Chains / >=maxOrders) ALWAYS — Tier 1 Hard Rejects NEVER get overridden!
+    NSInteger evalFare = (fare > 0) ? fare : 15000;
+    FoodFilterEvaluation *eval = [[HanoiFoodFilterEngine sharedEngine] evaluateGreenFoodWithFare:evalFare
+                                                                                     pickupTitle:pTit
+                                                                                  pickupSubtitle:pSub
+                                                                                    dropoffTitle:dTit
+                                                                                 dropoffSubtitle:dSub
+                                                                                    sniffedOrder:sniffed
+                                                                                          config:config
+                                                                                      retryCount:3];
+    if (!eval || eval.decision == FoodFilterDecisionWaitTextLoading) {
+        if (outReason) *outReason = eval.reasonSummary ?: @"Đang chờ load địa chỉ Green Food...";
+        return OrderActionWaitRetryPrice;
+    }
+
+    if (eval.decision == FoodFilterDecisionRejectHard) {
+        // Tier 1 Hard Reject (TTTM / Basement / Crowded Chain / Overloaded Merchant) -> ALWAYS REJECT [X]!
+        if (outReason) {
+            *outReason = (discNote.length > 0 && eval.reasonSummary.length > 0)
+                ? [eval.reasonSummary stringByAppendingString:discNote]
+                : eval.reasonSummary;
+        }
+        return OrderActionTapRejectX;
+    }
+
+    if (eval.decision == FoodFilterDecisionAccept && !config.rejectAllFood) {
+        if (outReason) {
+            *outReason = (discNote.length > 0 && eval.reasonSummary.length > 0)
+                ? [eval.reasonSummary stringByAppendingString:discNote]
+                : eval.reasonSummary;
+        }
+        return OrderActionTapAccept;
+    }
+
+    // Clean shop that would normally be Soft-Rejected (either rejectAllFood OR low-price/short-distance):
+    // Under Tier 2 Critical AR Recovery, ACCEPT this clean shop to keep AR > 50%!
+    if (allowCleanFoodAR) {
+        if (outAROverride) *outAROverride = YES;
+        if (outReason) {
+            NSString *distTxt = (eval.estimatedDistanceKm >= 0.1)
+                ? [NSString stringWithFormat:@" • %.1fkm", eval.estimatedDistanceKm]
+                : (sniffed.serverDistanceKm >= 0.1 ? [NSString stringWithFormat:@" • %.1fkm", sniffed.serverDistanceKm] : @"");
+            *outReason = (fare > 0)
+                ? [NSString stringWithFormat:@"%@ Food quán sạch (%ldđ%@%@) -> NHẬN KÉO TỈ LỆ",
+                   arBadgeTag(arTier, arPct), (long)fare, discNote, distTxt]
+                : [NSString stringWithFormat:@"%@ Food quán sạch%@ -> NHẬN KÉO TỈ LỆ",
+                   arBadgeTag(arTier, arPct), distTxt];
+        }
+        return OrderActionTapAccept;
+    }
+
+    if (outReason) {
+        *outReason = (discNote.length > 0 && eval.reasonSummary.length > 0)
+            ? [eval.reasonSummary stringByAppendingString:discNote]
+            : eval.reasonSummary;
+    }
+    return OrderActionTapRejectX;
+}
+
 - (PreEvaluatedOrderEntry *)evaluateOrFetchCachedOrder:(GSMSniffedOrder *)sniffed
                                             withConfig:(FilterConfig *)config {
     if (!sniffed || sniffed.orderId.length != 26 || !config) return nil;
@@ -593,7 +873,6 @@ static inline NSString *discountNoteForSniffed(GSMSniffedOrder *s) {
     NSString *dSub = sniffed.dropoffFullAddress ?: dTit;
 
     NSInteger fare = resolvedOriginalFareFromSniffed(sniffed);
-    NSString *discNote = discountNoteForSniffed(sniffed);
     PreEvaluatedOrderEntry *entry = [[PreEvaluatedOrderEntry alloc] init];
     entry.orderId          = sniffed.orderId;
     entry.sniffedOrder     = sniffed;
@@ -612,39 +891,32 @@ static inline NSString *discountNoteForSniffed(GSMSniffedOrder *s) {
     entry.orderFingerprint = [NSString stringWithFormat:@"%@_%@", baseFp, sniffed.orderId];
 
     if (sniffed.isGreenFood) {
-        if (config.rejectAllFood) {
-            entry.orderAction = OrderActionTapRejectX;
-            NSString *foodTag = sniffed.serviceDisplayName.length > 0 ? sniffed.serviceDisplayName : @"Food";
-            entry.orderReason = [NSString stringWithFormat:@"Green Food [%@] (Chế độ Hủy sạch Food) -> BẤM [X]", foodTag];
-        } else if (fare <= 0) {
-            // Require valid fare to pre-evaluate Food
+        NSString *fReason = nil;
+        BOOL fAROverride = NO;
+        OrderActionType fAct = [self evaluateGreenFoodSniffedOrder:sniffed
+                                                            config:config
+                                                         outReason:&fReason
+                                           outIsARRecoveryOverride:&fAROverride];
+        if (fAct == OrderActionNone || fAct == OrderActionWaitRetryPrice) {
             return nil;
-        } else {
-            FoodFilterEvaluation *eval = [[HanoiFoodFilterEngine sharedEngine] evaluateGreenFoodWithFare:fare
-                                                                                             pickupTitle:entry.pickupTitle
-                                                                                          pickupSubtitle:entry.pickupSubtitle
-                                                                                            dropoffTitle:entry.dropoffTitle
-                                                                                         dropoffSubtitle:entry.dropoffSubtitle
-                                                                                            sniffedOrder:sniffed
-                                                                                                  config:config
-                                                                                              retryCount:3];
-            if (!eval || eval.decision == FoodFilterDecisionWaitTextLoading) {
-                return nil;
-            }
-            entry.estimatedDistanceKm = eval.estimatedDistanceKm;
-            entry.orderAction = (eval.decision == FoodFilterDecisionAccept) ? OrderActionTapAccept : OrderActionTapRejectX;
-            entry.orderReason = (discNote.length > 0 && eval.reasonSummary.length > 0)
-                ? [eval.reasonSummary stringByAppendingString:discNote]
-                : eval.reasonSummary;
         }
+        entry.estimatedDistanceKm  = sniffed.serverDistanceKm;
+        entry.orderAction          = fAct;
+        entry.orderReason          = fReason ?: @"";
+        entry.isARRecoveryOverride = fAROverride;
     } else {
         NSString *nfReason = nil;
-        OrderActionType nfAction = [self evaluateNonFoodActionForSniffedOrder:sniffed config:config outReason:&nfReason];
+        BOOL nfAROverride = NO;
+        OrderActionType nfAction = [self evaluateNonFoodActionForSniffedOrder:sniffed
+                                                                       config:config
+                                                                    outReason:&nfReason
+                                                      outIsARRecoveryOverride:&nfAROverride];
         if (nfAction == OrderActionNone || nfAction == OrderActionWaitRetryPrice) {
             return nil;
         }
-        entry.orderAction = nfAction;
-        entry.orderReason = nfReason ?: @"";
+        entry.orderAction          = nfAction;
+        entry.orderReason          = nfReason ?: @"";
+        entry.isARRecoveryOverride = nfAROverride;
     }
 
     [_preEvalLock lock];
@@ -894,7 +1166,8 @@ static inline NSString *discountNoteForSniffed(GSMSniffedOrder *s) {
     // Inspect Top Header Strip blocks (y = 20..92pt)
     CGFloat headerMaxY = cuocPhiBlock ? MAX(68.0, cuocPhiBlock.uiCenter.y - 10.0) : 92.0;
     NSMutableArray<OCRTextBlock *> *headerBlocks = [NSMutableArray array];
-    NSInteger stripFare = 0;
+    NSInteger alignedStripFare = 0;
+    NSInteger fallbackStripFare = 0;
 
     for (OCRTextBlock *b in stripBlocks) {
         if (b.uiCenter.y >= 20.0 && b.uiCenter.y <= headerMaxY && b.uiCenter.x < screenSize.width * 0.84) {
@@ -902,11 +1175,16 @@ static inline NSString *discountNoteForSniffed(GSMSniffedOrder *s) {
         }
         if (b.uiCenter.y >= 22.0 && b.uiCenter.y <= topStripMaxUIY && b.uiCenter.x >= screenSize.width * 0.38) {
             NSInteger f = [self extractFareVNDFromString:b.rawText];
-            if (f > stripFare) {
-                stripFare = f;
+            if (f > 0) {
+                if (cuocPhiBlock && fabs(b.uiCenter.y - cuocPhiBlock.uiCenter.y) <= 22.0) {
+                    if (f > alignedStripFare) alignedStripFare = f;
+                } else if (f > fallbackStripFare) {
+                    fallbackStripFare = f;
+                }
             }
         }
     }
+    NSInteger stripFare = (alignedStripFare > 0) ? alignedStripFare : fallbackStripFare;
 
     [headerBlocks sortUsingComparator:^NSComparisonResult(OCRTextBlock *a, OCRTextBlock *b) {
         if (a.uiCenter.x < b.uiCenter.x) return NSOrderedAscending;
@@ -992,6 +1270,7 @@ static inline NSString *discountNoteForSniffed(GSMSniffedOrder *s) {
     res.estimatedDistanceKm    = preEval.estimatedDistanceKm;
     res.orderFingerprint       = preEval.orderFingerprint;
     res.orderAction            = preEval.orderAction;
+    res.isARRecoveryOverride   = preEval.isARRecoveryOverride;
     res.orderReason            = [NSString stringWithFormat:@"[⚡SNIPE] %@", preEval.orderReason ?: @""];
     res.ocrBlockCount          = stripBlocks.count;
 
@@ -1555,19 +1834,26 @@ static inline NSString *discountNoteForSniffed(GSMSniffedOrder *s) {
         res.detectedServiceTitle = joinedHeaderRaw;
 
         // Helper to extract order fare from right half above route line
+        // GSM 3.20.0 PopupNetIncomeView.nib added labelIncentive — prefer fare aligned with cuocPhiBlock row!
         CGFloat minFareY = cuocPhiBlock ? MAX(22.0, cuocPhiBlock.uiCenter.y - 55.0) : 55.0;
         CGFloat maxFareY = MIN(kmLineY - 5.0, cuocPhiBlock ? (cuocPhiBlock.uiCenter.y + 62.0) : (screenSize.height * 0.28));
-        NSInteger detectedFare = 0;
+        NSInteger alignedDetectedFare = 0;
+        NSInteger fallbackDetectedFare = 0;
         for (OCRTextBlock *b in blocks) {
             if (b.uiCenter.x >= screenSize.width * 0.38 &&
                 b.uiCenter.y >= minFareY &&
                 b.uiCenter.y <= maxFareY) {
                 NSInteger fare = [self extractFareVNDFromString:b.rawText];
-                if (fare > detectedFare) {
-                    detectedFare = fare;
+                if (fare > 0) {
+                    if (cuocPhiBlock && fabs(b.uiCenter.y - cuocPhiBlock.uiCenter.y) <= 22.0) {
+                        if (fare > alignedDetectedFare) alignedDetectedFare = fare;
+                    } else if (fare > fallbackDetectedFare) {
+                        fallbackDetectedFare = fare;
+                    }
                 }
             }
         }
+        NSInteger detectedFare = (alignedDetectedFare > 0) ? alignedDetectedFare : fallbackDetectedFare;
         res.detectedPriceVND = detectedFare;
 
         // Extract Pickup (Black ◉) & Dropoff (Yellow ◉) text lines cleanly
@@ -1739,7 +2025,7 @@ static inline NSString *discountNoteForSniffed(GSMSniffedOrder *s) {
             isHeaderNonFood = YES;
         }
 
-        // --- BRANCH A: CONFIRMED GREEN FOOD (2-Gate Hanoi Filter: TTTM/Chain Blacklist + Price OR >3km) ---
+        // --- BRANCH A: CONFIRMED GREEN FOOD (2-Gate Hanoi Filter: TTTM/Chain Blacklist + Price OR >3km + AR Recovery Tier 2) ---
         if (isHeaderFood) {
             res.isGreenFood = YES;
             NSString *baseFp = [self buildOrderFingerprintForFood:YES
@@ -1750,7 +2036,11 @@ static inline NSString *discountNoteForSniffed(GSMSniffedOrder *s) {
                 ? [NSString stringWithFormat:@"%@_%@", baseFp, sniffed.orderId]
                 : baseFp;
 
-            if (config.rejectAllFood) {
+            ARRecoveryTier arTier = config.arGuardEnabled ? [self activeARRecoveryTier] : ARRecoveryTierNormal;
+            double arPct          = [self activeAREffectivePct];
+            BOOL allowCleanFoodAR = (arTier == ARRecoveryTierSoftAllClean);
+
+            if (config.rejectAllFood && !allowCleanFoodAR) {
                 if (headerWasCoveredByBanner && retryCount < 4) {
                     res.orderAction = OrderActionHeaderCovered;
                     res.orderReason = @"Green Food cần bấm [X] nhưng Banner đang che góc trên -> Vuốt hất Banner trước...";
@@ -1768,7 +2058,7 @@ static inline NSString *discountNoteForSniffed(GSMSniffedOrder *s) {
                 return res;
             }
 
-            if (detectedFare <= 0) {
+            if (detectedFare <= 0 && !allowCleanFoodAR) {
                 if (retryCount < 6) {
                     res.orderAction = OrderActionWaitRetryPrice;
                     res.orderReason = @"Đang chờ load giá đơn Green Food (Chống lag 4G)...";
@@ -1789,7 +2079,14 @@ static inline NSString *discountNoteForSniffed(GSMSniffedOrder *s) {
                 }
             }
 
-            FoodFilterEvaluation *eval = [[HanoiFoodFilterEngine sharedEngine] evaluateGreenFoodWithFare:detectedFare
+            if (detectedFare <= 0 && allowCleanFoodAR && retryCount < 2) {
+                res.orderAction = OrderActionWaitRetryPrice;
+                res.orderReason = @"Đang đọc tên quán & giá Green Food (Cứu AR Bậc 2 — vẫn chặn TTTM/Chuỗi)...";
+                return res;
+            }
+
+            NSInteger evalFare = (detectedFare > 0) ? detectedFare : 15000;
+            FoodFilterEvaluation *eval = [[HanoiFoodFilterEngine sharedEngine] evaluateGreenFoodWithFare:evalFare
                                                                                              pickupTitle:pTit
                                                                                           pickupSubtitle:pSub
                                                                                             dropoffTitle:dTit
@@ -1799,14 +2096,32 @@ static inline NSString *discountNoteForSniffed(GSMSniffedOrder *s) {
                                                                                               retryCount:retryCount];
             res.estimatedDistanceKm = eval.estimatedDistanceKm;
 
-            if (eval.decision == FoodFilterDecisionWaitTextLoading) {
+            BOOL isWaitingForPickupText = (eval.decision == FoodFilterDecisionWaitTextLoading &&
+                                           [eval.reasonSummary containsString:@"Điểm nhận"]);
+            if (eval.decision == FoodFilterDecisionWaitTextLoading && (!allowCleanFoodAR || isWaitingForPickupText)) {
                 res.orderAction = OrderActionWaitRetryPrice;
                 res.orderReason = eval.reasonSummary ?: @"Đang chờ load địa chỉ Green Food...";
                 return res;
             }
 
             NSString *foodDiscNote = discountNoteForSniffed(sniffed);
-            if (eval.decision == FoodFilterDecisionAccept) {
+            if (eval.decision == FoodFilterDecisionRejectHard) {
+                // Tier 1 Hard Reject (TTTM / Basement / Crowded Chain / >=maxOrders) -> ALWAYS REJECT [X]!
+                if (headerWasCoveredByBanner && retryCount < 4) {
+                    res.orderAction = OrderActionHeaderCovered;
+                    res.orderReason = [NSString stringWithFormat:@"%@ (Banner đang che nút [X] -> Vuốt hất Banner trước!)",
+                                       eval.reasonSummary ?: @"Hủy Food"];
+                    return res;
+                }
+                res.orderAction = OrderActionTapRejectX;
+                res.orderTargetPoint = [self computeClosePointWithHeaderBlock:foodAnchorBlk
+                                                                 cuocPhiBlock:cuocPhiBlock
+                                                                   screenSize:screenSize
+                                                                       config:config];
+                res.orderReason = (foodDiscNote.length > 0 && eval.reasonSummary.length > 0)
+                    ? [eval.reasonSummary stringByAppendingString:foodDiscNote]
+                    : eval.reasonSummary;
+            } else if (eval.decision == FoodFilterDecisionAccept && !config.rejectAllFood) {
                 // Bottom [Nhận chuyến] button (y ~ 640pt) is NEVER covered by a top banner -> tap immediately!
                 res.orderAction = OrderActionTapAccept;
                 res.orderTargetPoint = [self computeAcceptPointWithAcceptBlock:acceptBlock
@@ -1815,6 +2130,21 @@ static inline NSString *discountNoteForSniffed(GSMSniffedOrder *s) {
                 res.orderReason = (foodDiscNote.length > 0 && eval.reasonSummary.length > 0)
                     ? [eval.reasonSummary stringByAppendingString:foodDiscNote]
                     : eval.reasonSummary;
+            } else if (allowCleanFoodAR) {
+                // Clean shop (passed Gate 1!) during Tier 2 Critical AR Recovery -> ACCEPT to keep AR > 50%!
+                res.isARRecoveryOverride = YES;
+                res.orderAction = OrderActionTapAccept;
+                res.orderTargetPoint = [self computeAcceptPointWithAcceptBlock:acceptBlock
+                                                                    screenSize:screenSize
+                                                                        config:config];
+                NSString *distTxt = (eval.estimatedDistanceKm >= 0.1)
+                    ? [NSString stringWithFormat:@" • %.1fkm", eval.estimatedDistanceKm]
+                    : @"";
+                res.orderReason = (detectedFare > 0)
+                    ? [NSString stringWithFormat:@"%@ Food quán sạch (%ldđ%@%@) -> NHẬN KÉO TỈ LỆ",
+                       arBadgeTag(arTier, arPct), (long)detectedFare, foodDiscNote, distTxt]
+                    : [NSString stringWithFormat:@"%@ Food quán sạch%@ -> NHẬN KÉO TỈ LỆ",
+                       arBadgeTag(arTier, arPct), distTxt];
             } else {
                 // Top-right [X] button (y ~ 52pt): if a notification banner is covering the top header bar, swipe it away first!
                 if (headerWasCoveredByBanner && retryCount < 4) {
@@ -1897,8 +2227,42 @@ static inline NSString *discountNoteForSniffed(GSMSniffedOrder *s) {
                 }
             }
 
-            // 2. Passenger Bike ("Không chở người") Price Filter — NEVER affects Express delivery!
+            // 2. Passenger Bike ("Không chở người") Price Filter + AR Recovery Tier 1/2 — NEVER affects Express delivery!
             if (isPassengerBikeOnScreen && config.filterBikeEnabled) {
+                ARRecoveryTier arTier = config.arGuardEnabled ? [self activeARRecoveryTier] : ARRecoveryTierNormal;
+                double arPct          = [self activeAREffectivePct];
+                double bikeKm         = (sniffed && sniffed.serverDistanceKm > 0.1) ? sniffed.serverDistanceKm : 0.0;
+                BOOL wouldSoftReject  = config.rejectAllBike || (detectedFare > 0 && detectedFare < config.minBikePriceVND);
+
+                if (arTier != ARRecoveryTierNormal) {
+                    BOOL kmAllowsRecovery = YES;
+                    if (arTier == ARRecoveryTierSoftBike &&
+                        config.arRecoveryMaxBikeKm > 0.5 &&
+                        bikeKm > 0.1 &&
+                        bikeKm > config.arRecoveryMaxBikeKm) {
+                        kmAllowsRecovery = NO;
+                    }
+                    if (kmAllowsRecovery && (wouldSoftReject || detectedFare <= 0)) {
+                        if (!config.autoAcceptBike) {
+                            res.orderAction = OrderActionSkipDisabled;
+                            res.orderReason = [NSString stringWithFormat:@"%@ %@ (Tự nhận đang TẮT)", arBadgeTag(arTier, arPct), svcLabel];
+                            return res;
+                        }
+                        res.isARRecoveryOverride = YES;
+                        res.orderAction = OrderActionTapAccept;
+                        res.orderTargetPoint = [self computeAcceptPointWithAcceptBlock:acceptBlock
+                                                                            screenSize:screenSize
+                                                                                config:config];
+                        NSString *kmNote = (bikeKm > 0.1) ? [NSString stringWithFormat:@" • %.1fkm", bikeKm] : @"";
+                        res.orderReason = (detectedFare > 0)
+                            ? [NSString stringWithFormat:@"%@ %@ (%ldđ%@%@) -> NHẬN KÉO TỈ LỆ",
+                               arBadgeTag(arTier, arPct), svcLabel, (long)detectedFare, nonFoodDiscNote, kmNote]
+                            : [NSString stringWithFormat:@"%@ %@%@ -> NHẬN KÉO TỈ LỆ",
+                               arBadgeTag(arTier, arPct), svcLabel, kmNote];
+                        return res;
+                    }
+                }
+
                 if (config.rejectAllBike) {
                     if (headerWasCoveredByBanner && retryCount < 4) {
                         res.orderAction = OrderActionHeaderCovered;

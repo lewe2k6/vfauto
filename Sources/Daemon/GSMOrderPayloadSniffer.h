@@ -88,10 +88,18 @@
 - (void)setPartnerProbeHandler:(void (^)(GSMSniffedOrder *order))handler;
 - (void)flushPendingPartnerProbes;
 
+// Optional passive GSM 3.20.0 Statistics / DriverIndexInfo probe — extracts real server acceptance_rate & DriverIndexRank
+// from Cache.db-wal without extra network calls or affecting auto-tap locks.
+- (void)setDriverStatsProbeHandler:(void (^)(double acceptanceRatePct, NSString *rankRaw, NSString *sourceTag))handler;
+- (void)flushPendingDriverStatsProbes;
+
 // Exposed for unit/self-test verification of JSON parsing, raw buffer extraction, delta WAL reading & ULID decoding
 + (double)decodeULIDTimestampEpoch:(NSString *)ulid;
 + (GSMSniffedOrder *)parseOrderFromJSONDictionary:(NSDictionary *)rootDict
                                         sourceTag:(NSString *)sourceTag;
++ (BOOL)parseDriverStatsFromJSONDictionary:(NSDictionary *)rootDict
+                      outAcceptanceRatePct:(double *)outPct
+                                   outRank:(NSString * __strong *)outRank;
 - (GSMSniffedOrder *)extractOrderAroundOffset:(size_t)hitOffset
                                      inBuffer:(const uint8_t *)buf
                                        length:(size_t)bufLen

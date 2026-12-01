@@ -6,14 +6,18 @@
 #import "SharedConfig.h"
 
 typedef NS_ENUM(NSInteger, StealthPillMode) {
-    StealthPillModeHidden      = 0,
-    StealthPillModeScanning    = 1,
-    StealthPillModeActiveTrip  = 2,
-    StealthPillModePausingFood = 3,
-    StealthPillModeCoolSleep   = 4
+    StealthPillModeHidden         = 0,
+    StealthPillModeScanning       = 1,
+    StealthPillModeActiveTrip     = 2,
+    StealthPillModePausingFood    = 3,
+    StealthPillModeCoolSleep      = 4,
+    StealthPillModeARRecoverySoft = 5, // Amber: Tier 1 AR Recovery (relax short Bike <= maxBikeKm)
+    StealthPillModeARRecoveryCrit = 6  // Crimson-Orange: Tier 2 Critical AR Recovery (relax Bike + clean Food)
 };
 
 @interface StealthStatusPillHUD : NSObject
+
+@property (nonatomic, assign) double currentAREffectivePct; // -1.0 if uninitialized, else 0..100
 
 + (instancetype)sharedHUD;
 

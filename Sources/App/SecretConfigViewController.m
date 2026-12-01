@@ -43,6 +43,18 @@
     UILabel  *_lblMinFoodDistKm;     UISlider *_slMinFoodDistKm;
     UIView   *_distSliderWrap;
 
+    // Card 1C: Acceptance-Rate (>50%) Guard — Smart Auto-Recovery (Type A) & Anti-Streak Offline
+    UISwitch *_swARGuard;
+    UIStackView *_arGuardBodyGroup;
+    UILabel  *_lblAREnterPct;        UISlider *_slAREnterPct;
+    UILabel  *_lblARExitPct;         UISlider *_slARExitPct;
+    UILabel  *_lblARCritPct;         UISlider *_slARCritPct;
+    UILabel  *_lblARMaxBikeKm;       UISlider *_slARMaxBikeKm;
+    UISwitch *_swARAntiStreak;
+    UILabel  *_lblARAntiStreakSec;   UISlider *_slARAntiStreakSec;
+    UIView   *_arAntiStreakSliderWrap;
+    UISwitch *_swARAutoResetDaily;
+
     // Card 2: 2-Min Pause & Kill/Relaunch Driver App
     UISwitch *_swPauseFood;
     UILabel  *_lblPauseSec;    UISlider *_slPauseSec;
@@ -490,8 +502,17 @@
     [self configureResponsiveLabel:_statsLabel];
     [statRow addArrangedSubview:_statsLabel];
 
+    UIButton *syncARBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [syncARBtn setTitle:@"Khớp AR" forState:UIControlStateNormal];
+    [syncARBtn setTitleColor:[UIColor systemTealColor] forState:UIControlStateNormal];
+    syncARBtn.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
+    [syncARBtn setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [syncARBtn setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [syncARBtn addTarget:self action:@selector(promptSyncARCountsTapped) forControlEvents:UIControlEventTouchUpInside];
+    [statRow addArrangedSubview:syncARBtn];
+
     UIButton *resetStatBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    [resetStatBtn setTitle:@"Reset số" forState:UIControlStateNormal];
+    [resetStatBtn setTitle:@"Reset" forState:UIControlStateNormal];
     [resetStatBtn setTitleColor:[UIColor systemOrangeColor] forState:UIControlStateNormal];
     resetStatBtn.titleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
     [resetStatBtn setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
@@ -690,6 +711,40 @@
 
     _slMinFoodDistKm = [self addSliderRowTo:sec1B min:1.0f max:10.0f outLabel:&_lblMinFoodDistKm action:@selector(sliderChanged)];
     _distSliderWrap  = _slMinFoodDistKm.superview;
+
+    // --- CARD 1C: ACCEPTANCE-RATE GUARD (>50% AR PROTECTION — TYPE A AUTO RECOVERY) ---
+    UIStackView *sec1C = nil;
+    [self makeCardWithTitle:@"1C. Bảo Vệ Tỉ Lệ Nhận > 50% (AR Guard — Kiểu A)" addTo:_stackView outBody:&sec1C];
+
+    _swARGuard = [self addSwitchRowTo:sec1C
+                                title:@"Tự động Cứu Tỉ Lệ Nhận > 50% (Kiểu A)"
+                             subtitle:@"Khi tỉ lệ nhận tụt gần 50%, tự nới đơn Bike ngắn trước rồi tới Food quán sạch để kéo AR lên; VẪN KHÓA CỨNG TTTM / Hầm / Chuỗi đông / Long Châu!"
+                               action:@selector(generalControlChanged)];
+
+    UIStackView *arBody = [[UIStackView alloc] init];
+    arBody.axis = UILayoutConstraintAxisVertical;
+    arBody.alignment = UIStackViewAlignmentFill;
+    arBody.spacing = 10;
+    _arGuardBodyGroup = arBody;
+    [sec1C addArrangedSubview:arBody];
+
+    _slAREnterPct   = [self addSliderRowTo:arBody min:50.0f max:75.0f outLabel:&_lblAREnterPct action:@selector(sliderChanged)];
+    _slARExitPct    = [self addSliderRowTo:arBody min:54.0f max:85.0f outLabel:&_lblARExitPct action:@selector(sliderChanged)];
+    _slARCritPct    = [self addSliderRowTo:arBody min:48.0f max:65.0f outLabel:&_lblARCritPct action:@selector(sliderChanged)];
+    _slARMaxBikeKm  = [self addSliderRowTo:arBody min:0.0f  max:15.0f outLabel:&_lblARMaxBikeKm action:@selector(sliderChanged)];
+
+    _swARAntiStreak = [self addSwitchRowTo:arBody
+                                     title:@"Cắt chuỗi [X] tự Offline nghỉ ngắn (Bike + Food)"
+                                  subtitle:@"Tự tắt nhận chuyến nghỉ ngắn nếu bấm [X] >= 2 đơn/3p hoặc vừa [X] lúc AR sát ngưỡng an toàn để tránh bị xả đơn tụt dưới 50%"
+                                    action:@selector(generalControlChanged)];
+
+    _slARAntiStreakSec      = [self addSliderRowTo:arBody min:30.0f max:240.0f outLabel:&_lblARAntiStreakSec action:@selector(sliderChanged)];
+    _arAntiStreakSliderWrap = _slARAntiStreakSec.superview;
+
+    _swARAutoResetDaily = [self addSwitchRowTo:arBody
+                                         title:@"Tự reset sổ đếm AR lúc 00:00 mỗi ngày"
+                                      subtitle:@"Tự đưa Nhận/Hủy về 0/0 khi sang ngày mới (bấm 'Khớp AR' ở thẻ trên bất cứ lúc nào để nhập số thật từ Xanh SM)"
+                                        action:@selector(generalControlChanged)];
 
     // --- CARD 2: 2-MINUTE PAUSE & KILL/RELAUNCH DRIVER APP ---
     UIStackView *sec2 = nil;
@@ -931,6 +986,15 @@
     _swAcceptLongDist.on     = _cfg.foodAcceptLongDistance;
     _slMinFoodDistKm.value   = (float)fmin(10.0, fmax(1.0, _cfg.minFoodDistanceKm));
 
+    _swARGuard.on            = _cfg.arGuardEnabled;
+    _slAREnterPct.value      = (float)MIN(75, MAX(50, _cfg.arEnterPct));
+    _slARExitPct.value       = (float)MIN(85, MAX(54, _cfg.arExitPct));
+    _slARCritPct.value       = (float)MIN(65, MAX(48, _cfg.arCriticalPct));
+    _slARMaxBikeKm.value     = (float)fmin(15.0, fmax(0.0, _cfg.arRecoveryMaxBikeKm));
+    _swARAntiStreak.on       = _cfg.arAntiStreakOfflineEnabled;
+    _slARAntiStreakSec.value = (float)MIN(240, MAX(30, _cfg.arAntiStreakPauseSec));
+    _swARAutoResetDaily.on   = _cfg.arAutoResetDaily;
+
     _swPauseFood.on     = _cfg.pauseAfterRejectFood;
     _slPauseSec.value   = (float)_cfg.pauseDurationSec;
     _swAutoKill.on      = _cfg.autoKillAndRelaunchApp;
@@ -1063,6 +1127,25 @@
     _lblMinFoodDistKm.text = [NSString stringWithFormat:@"Ngưỡng khoảng cách Điểm nhận -> Điểm giao: > %.1f km\n(Đo xe máy Hà Nội 123.757 tọa độ Offline 0ms — Tiết kiệm >95%% 4G)",
                               _cfg.minFoodDistanceKm];
 
+    _arGuardBodyGroup.alpha = _cfg.arGuardEnabled ? 1.0 : 0.35;
+    _arGuardBodyGroup.userInteractionEnabled = _cfg.arGuardEnabled;
+    _lblAREnterPct.text = [NSString stringWithFormat:@"Bắt đầu Cứu AR (Bậc 1 - Nới Bike trước) khi AR <= %ld%%",
+                           (long)_cfg.arEnterPct];
+    _lblARExitPct.text  = [NSString stringWithFormat:@"Thoát Cứu AR (Khóa chặt lại) khi kéo lên >= %ld%% (Vùng trễ chống giật)",
+                           (long)_cfg.arExitPct];
+    _lblARCritPct.text  = [NSString stringWithFormat:@"Mức Cứu Gấp (Bậc 2 - Nới thêm Food quán sạch) khi AR <= %ld%%",
+                           (long)_cfg.arCriticalPct];
+    if (_cfg.arRecoveryMaxBikeKm <= 0.1) {
+        _lblARMaxBikeKm.text = @"Giới hạn Km Bike Cứu AR (Bậc 1): Không giới hạn (Nhận mọi Km Bike)";
+    } else {
+        _lblARMaxBikeKm.text = [NSString stringWithFormat:@"Giới hạn Km Bike Cứu AR (Bậc 1): <= %.1f km (Chạy nhanh 7-10p kéo AR; > %.1f km vẫn [X])",
+                                _cfg.arRecoveryMaxBikeKm, _cfg.arRecoveryMaxBikeKm];
+    }
+    _arAntiStreakSliderWrap.alpha = _cfg.arAntiStreakOfflineEnabled ? 1.0 : 0.35;
+    _arAntiStreakSliderWrap.userInteractionEnabled = _cfg.arAntiStreakOfflineEnabled;
+    _lblARAntiStreakSec.text = [NSString stringWithFormat:@"Thời gian nghỉ cắt chuỗi [X]: %ld giây (%.1f phút)",
+                                (long)_cfg.arAntiStreakPauseSec, _cfg.arAntiStreakPauseSec / 60.0];
+
     _lblPauseSec.text    = [NSString stringWithFormat:@"Thời gian tắt nhận chuyến: %ld giây (%.1f phút)",
                             (long)_cfg.pauseDurationSec, _cfg.pauseDurationSec / 60.0];
     _lblRelaunchSec.text = [NSString stringWithFormat:@"Mở lại App Tài xế sớm trước khi hết giờ: %ld giây",
@@ -1158,6 +1241,9 @@
     _cfg.foodBlockMallAndBasement = _swBlockMall.isOn;
     _cfg.foodBlockCrowdedChains   = _swBlockChains.isOn;
     _cfg.foodAcceptLongDistance   = _swAcceptLongDist.isOn;
+    _cfg.arGuardEnabled             = _swARGuard.isOn;
+    _cfg.arAntiStreakOfflineEnabled = _swARAntiStreak.isOn;
+    _cfg.arAutoResetDaily           = _swARAutoResetDaily.isOn;
     _cfg.hapticEnabled          = _swHaptic.isOn;
     _cfg.dryRunMode             = _swDryRun.isOn;
     _cfg.pauseAfterRejectFood   = _swPauseFood.isOn;
@@ -1175,6 +1261,15 @@
 - (void)sliderChanged {
     _cfg.foodMaxMerchantOrders = (NSInteger)(roundf(_slMaxMerchantOrders.value / 500.0f) * 500);
     _cfg.minFoodDistanceKm     = roundf(_slMinFoodDistKm.value * 10.0f) / 10.0f;
+
+    _cfg.arEnterPct            = (NSInteger)roundf(_slAREnterPct.value);
+    _cfg.arExitPct             = MAX(_cfg.arEnterPct + 2, (NSInteger)roundf(_slARExitPct.value));
+    _cfg.arCriticalPct         = MIN(_cfg.arEnterPct, (NSInteger)roundf(_slARCritPct.value));
+    _cfg.arRecoveryMaxBikeKm   = roundf(_slARMaxBikeKm.value * 2.0f) / 2.0f;
+    _cfg.arAntiStreakPauseSec  = (NSInteger)(roundf(_slARAntiStreakSec.value / 10.0f) * 10);
+
+    _slARExitPct.value         = (float)_cfg.arExitPct;
+    _slARCritPct.value         = (float)_cfg.arCriticalPct;
 
     _cfg.pauseDurationSec = (NSInteger)(roundf(_slPauseSec.value / 10.0f) * 10);
     _cfg.relaunchLeadSec  = (NSInteger)roundf(_slRelaunchSec.value);
@@ -1719,10 +1814,49 @@
     });
 }
 
+- (void)promptSyncARCountsTapped {
+    RuntimeDaemonState *st = [RuntimeDaemonState loadState];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Khớp Số Tỉ Lệ Nhận (AR)"
+                                                                message:@"Nhập số đơn Đã Nhận và Đã Hủy [X] thực tế trong ngày (hoặc chu kỳ hiện tại trên Xanh SM) để AR Guard bám chuẩn 100%."
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.keyboardType = UIKeyboardTypeNumberPad;
+        tf.placeholder = @"Số đơn đã Nhận (VD: 12)";
+        tf.text = [NSString stringWithFormat:@"%ld", (long)st.statAcceptedCount];
+    }];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.keyboardType = UIKeyboardTypeNumberPad;
+        tf.placeholder = @"Số đơn đã Hủy [X] (VD: 6)";
+        tf.text = [NSString stringWithFormat:@"%ld", (long)st.statRejectedCount];
+    }];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Khớp ngay" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSInteger acc = MAX(0, [ac.textFields[0].text integerValue]);
+        NSInteger rej = MAX(0, [ac.textFields[1].text integerValue]);
+        RuntimeDaemonState *cur = [RuntimeDaemonState loadState];
+        cur.statAcceptedCount = acc;
+        cur.statRejectedCount = rej;
+        cur.arRecoveryActive  = NO;
+        cur.arServerPct       = -1.0;
+        cur.arServerSyncEpoch = 0.0;
+        cur.arServerRank      = @"";
+        [cur saveStateAndNotify:NO];
+        notify_post(kNotifySyncARStats);
+        [self refreshStatusAndLogs];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
 - (void)resetStatsTapped {
     RuntimeDaemonState *st = [RuntimeDaemonState loadState];
     st.statAcceptedCount = 0;
     st.statRejectedCount = 0;
+    st.arRecoveryActive  = NO;
+    st.arRecoveryTier    = ARRecoveryTierNormal;
+    st.arEffectivePct    = -1.0;
+    st.arServerPct       = -1.0;
+    st.arServerSyncEpoch = 0.0;
+    st.arServerRank      = @"";
     [st saveStateAndNotify:NO];
     notify_post(kNotifyResetCounters);
     [self refreshStatusAndLogs];
@@ -1829,8 +1963,37 @@
         _lblGmapsStatus.textColor = [UIColor colorWithWhite:0.75 alpha:1.0];
     }
 
-    _statsLabel.text = [NSString stringWithFormat:@"Đã nhận: %ld cuốc  |  Đã X Food: %ld đơn",
-                        (long)st.statAcceptedCount, (long)st.statRejectedCount];
+    NSInteger totOrders = MAX(0, st.statAcceptedCount) + MAX(0, st.statRejectedCount);
+    double dispAR = (st.arEffectivePct >= 0.0)
+        ? st.arEffectivePct
+        : (totOrders > 0 ? (100.0 * (double)MAX(0, st.statAcceptedCount) / (double)totOrders) : -1.0);
+    NSString *arBadge = @"";
+    if (_cfg.arGuardEnabled) {
+        if (st.arRecoveryTier == ARRecoveryTierSoftAllClean) {
+            arBadge = @" [CỨU AR GẤP]";
+            _statsLabel.textColor = [UIColor colorWithRed:1.0 green:0.42 blue:0.35 alpha:1.0];
+        } else if (st.arRecoveryTier == ARRecoveryTierSoftBike) {
+            arBadge = @" [CỨU AR BIKE]";
+            _statsLabel.textColor = [UIColor systemYellowColor];
+        } else {
+            arBadge = @" [AR AN TOÀN]";
+            _statsLabel.textColor = [UIColor colorWithRed:0.42 green:0.95 blue:0.65 alpha:1.0];
+        }
+    } else {
+        _statsLabel.textColor = [UIColor colorWithWhite:0.88 alpha:1.0];
+    }
+    NSString *arPctStr = (dispAR >= 0.0) ? [NSString stringWithFormat:@"%.1f%%", dispAR] : @"--";
+    NSString *srvNote = (st.arServerPct >= 0.0)
+        ? [NSString stringWithFormat:@"\nServer GSM 3.20: %.1f%%%@",
+           st.arServerPct,
+           st.arServerRank.length > 0 ? [NSString stringWithFormat:@" (%@)", st.arServerRank] : @""]
+        : @"";
+    _statsLabel.text = [NSString stringWithFormat:@"Nhận: %ld | Hủy [X]: %ld | AR: %@%@%@",
+                        (long)st.statAcceptedCount,
+                        (long)st.statRejectedCount,
+                        arPctStr,
+                        arBadge,
+                        srvNote];
 
     struct stat logStat;
     BOOL logChanged = YES;

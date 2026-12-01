@@ -299,6 +299,13 @@ NSString *sanitizeBarkKeyOrURL(NSString *rawInput) {
         _daemonBinaryPath     = @"";
         _lastRelayedSummary   = @"";
         _lastRelayedEpoch     = 0.0;
+        _arRecoveryActive     = NO;
+        _arRecoveryTier       = ARRecoveryTierNormal;
+        _arEffectivePct       = -1.0;
+        _arServerPct          = -1.0;
+        _arServerSyncEpoch    = 0.0;
+        _arServerRank         = @"";
+        _arTrackingDateYMD    = @"";
     }
     return self;
 }
@@ -316,6 +323,19 @@ NSString *sanitizeBarkKeyOrURL(NSString *rawInput) {
     if ([d[@"daemonBinaryPath"] isKindOfClass:[NSString class]])   st.daemonBinaryPath   = d[@"daemonBinaryPath"];
     if ([d[@"lastRelayedSummary"] isKindOfClass:[NSString class]]) st.lastRelayedSummary = d[@"lastRelayedSummary"];
     if (d[@"lastRelayedEpoch"])     st.lastRelayedEpoch     = [d[@"lastRelayedEpoch"] doubleValue];
+    if (d[@"arRecoveryActive"])     st.arRecoveryActive     = [d[@"arRecoveryActive"] boolValue];
+    if (d[@"arRecoveryTier"])       st.arRecoveryTier       = (ARRecoveryTier)[d[@"arRecoveryTier"] integerValue];
+    if (d[@"arEffectivePct"]) {
+        double v = [d[@"arEffectivePct"] doubleValue];
+        st.arEffectivePct = isfinite(v) ? v : -1.0;
+    }
+    if (d[@"arServerPct"]) {
+        double v = [d[@"arServerPct"] doubleValue];
+        st.arServerPct = isfinite(v) ? v : -1.0;
+    }
+    if (d[@"arServerSyncEpoch"])    st.arServerSyncEpoch    = [d[@"arServerSyncEpoch"] doubleValue];
+    if ([d[@"arServerRank"] isKindOfClass:[NSString class]])       st.arServerRank       = d[@"arServerRank"];
+    if ([d[@"arTrackingDateYMD"] isKindOfClass:[NSString class]])  st.arTrackingDateYMD  = d[@"arTrackingDateYMD"];
     return st;
 }
 
@@ -344,7 +364,14 @@ NSString *sanitizeBarkKeyOrURL(NSString *rawInput) {
         @"daemonVersion":        self.daemonVersion ?: @"",
         @"daemonBinaryPath":     self.daemonBinaryPath ?: @"",
         @"lastRelayedSummary":   self.lastRelayedSummary ?: @"",
-        @"lastRelayedEpoch":     @(self.lastRelayedEpoch)
+        @"lastRelayedEpoch":     @(self.lastRelayedEpoch),
+        @"arRecoveryActive":     @(self.arRecoveryActive),
+        @"arRecoveryTier":       @(self.arRecoveryTier),
+        @"arEffectivePct":       @(isfinite(self.arEffectivePct) ? self.arEffectivePct : -1.0),
+        @"arServerPct":          @(isfinite(self.arServerPct) ? self.arServerPct : -1.0),
+        @"arServerSyncEpoch":    @(self.arServerSyncEpoch),
+        @"arServerRank":         self.arServerRank ?: @"",
+        @"arTrackingDateYMD":    self.arTrackingDateYMD ?: @""
     };
     writeDictUnprotectedAtomically(d, kRuntimeStatePath);
     if (sendNotify) {
@@ -377,9 +404,17 @@ NSString *sanitizeBarkKeyOrURL(NSString *rawInput) {
         _foodMaxMerchantOrders    = 8000;
         _foodMallKeywords         = kDefaultFoodMallKeywords;
         _foodChainKeywords        = kDefaultFoodChainKeywords;
-        _foodAcceptLongDistance   = YES;
-        _minFoodDistanceKm        = 3.0;
-        _smartCoolMode            = YES;
+        _foodAcceptLongDistance     = YES;
+        _minFoodDistanceKm          = 3.0;
+        _arGuardEnabled             = YES;
+        _arEnterPct                 = 55;
+        _arExitPct                  = 60;
+        _arCriticalPct              = 52;
+        _arRecoveryMaxBikeKm        = 6.0;
+        _arAntiStreakOfflineEnabled = YES;
+        _arAntiStreakPauseSec       = 90;
+        _arAutoResetDaily           = YES;
+        _smartCoolMode              = YES;
         _statusPillHUDEnabled     = YES;
         _tapVerifyRetries         = 2;
         _hapticEnabled            = YES;
@@ -486,9 +521,17 @@ NSString *sanitizeBarkKeyOrURL(NSString *rawInput) {
         NSString *v47DefaultChain = @"phe la, katinat, ca phe muoi chu long, phuc long, koi the, the alley, gong cha, chagee, starbucks, lotteria, kfc, jollibee, mcdonald, popeyes, texas chicken, burger king, pizza 4p, pizza hut, domino, al fresco, com tho anh nguyen, com suon cay himc, bami king, haidilao, dookki, manwah, gogi house, kichi kichi, marukame";
         cfg.foodChainKeywords = [savedChain isEqualToString:v47DefaultChain] ? kDefaultFoodChainKeywords : savedChain;
     }
-    if (dict[@"foodAcceptLongDistance"])   cfg.foodAcceptLongDistance   = [dict[@"foodAcceptLongDistance"] boolValue];
+    if (dict[@"foodAcceptLongDistance"])     cfg.foodAcceptLongDistance     = [dict[@"foodAcceptLongDistance"] boolValue];
     LOAD_FINITE_DBL(@"minFoodDistanceKm", minFoodDistanceKm, 3.0);
-    if (dict[@"smartCoolMode"])          cfg.smartCoolMode          = [dict[@"smartCoolMode"] boolValue];
+    if (dict[@"arGuardEnabled"])             cfg.arGuardEnabled             = [dict[@"arGuardEnabled"] boolValue];
+    if (dict[@"arEnterPct"])                 cfg.arEnterPct                 = [dict[@"arEnterPct"] integerValue];
+    if (dict[@"arExitPct"])                  cfg.arExitPct                  = [dict[@"arExitPct"] integerValue];
+    if (dict[@"arCriticalPct"])              cfg.arCriticalPct              = [dict[@"arCriticalPct"] integerValue];
+    LOAD_FINITE_DBL(@"arRecoveryMaxBikeKm", arRecoveryMaxBikeKm, 6.0);
+    if (dict[@"arAntiStreakOfflineEnabled"]) cfg.arAntiStreakOfflineEnabled = [dict[@"arAntiStreakOfflineEnabled"] boolValue];
+    if (dict[@"arAntiStreakPauseSec"])       cfg.arAntiStreakPauseSec       = [dict[@"arAntiStreakPauseSec"] integerValue];
+    if (dict[@"arAutoResetDaily"])           cfg.arAutoResetDaily           = [dict[@"arAutoResetDaily"] boolValue];
+    if (dict[@"smartCoolMode"])              cfg.smartCoolMode              = [dict[@"smartCoolMode"] boolValue];
     if (dict[@"statusPillHUDEnabled"])   cfg.statusPillHUDEnabled   = [dict[@"statusPillHUDEnabled"] boolValue];
     if (dict[@"tapVerifyRetries"])       cfg.tapVerifyRetries       = [dict[@"tapVerifyRetries"] integerValue];
     if (dict[@"hapticEnabled"])          cfg.hapticEnabled          = [dict[@"hapticEnabled"] boolValue];
@@ -579,6 +622,16 @@ NSString *sanitizeBarkKeyOrURL(NSString *rawInput) {
     if (cfg.minFoodDistanceKm > 25.0) cfg.minFoodDistanceKm = 25.0;
     if (cfg.minBikePriceVND < 5000) cfg.minBikePriceVND = 5000;
     if (cfg.minBikePriceVND > 1000000) cfg.minBikePriceVND = 1000000;
+    if (cfg.arEnterPct < 50) cfg.arEnterPct = 50;
+    if (cfg.arEnterPct > 85) cfg.arEnterPct = 85;
+    if (cfg.arExitPct < cfg.arEnterPct + 2) cfg.arExitPct = MIN(95, cfg.arEnterPct + 5);
+    if (cfg.arExitPct > 95) cfg.arExitPct = 95;
+    if (cfg.arCriticalPct < 45) cfg.arCriticalPct = 45;
+    if (cfg.arCriticalPct > cfg.arEnterPct) cfg.arCriticalPct = cfg.arEnterPct;
+    if (cfg.arRecoveryMaxBikeKm < 0.0) cfg.arRecoveryMaxBikeKm = 0.0;
+    if (cfg.arRecoveryMaxBikeKm > 30.0) cfg.arRecoveryMaxBikeKm = 30.0;
+    if (cfg.arAntiStreakPauseSec < 20) cfg.arAntiStreakPauseSec = 20;
+    if (cfg.arAntiStreakPauseSec > 300) cfg.arAntiStreakPauseSec = 300;
 
     if (generatedNewTopic && geteuid() != 0) {
         [cfg saveToDiskAndNotify:NO];
@@ -608,9 +661,17 @@ NSString *sanitizeBarkKeyOrURL(NSString *rawInput) {
         @"foodMaxMerchantOrders":    @(self.foodMaxMerchantOrders),
         @"foodMallKeywords":         self.foodMallKeywords ?: kDefaultFoodMallKeywords,
         @"foodChainKeywords":        self.foodChainKeywords ?: kDefaultFoodChainKeywords,
-        @"foodAcceptLongDistance":   @(self.foodAcceptLongDistance),
-        @"minFoodDistanceKm":        @(self.minFoodDistanceKm),
-        @"smartCoolMode":            @(self.smartCoolMode),
+        @"foodAcceptLongDistance":     @(self.foodAcceptLongDistance),
+        @"minFoodDistanceKm":          @(self.minFoodDistanceKm),
+        @"arGuardEnabled":             @(self.arGuardEnabled),
+        @"arEnterPct":                 @(self.arEnterPct),
+        @"arExitPct":                  @(self.arExitPct),
+        @"arCriticalPct":              @(self.arCriticalPct),
+        @"arRecoveryMaxBikeKm":        @(self.arRecoveryMaxBikeKm),
+        @"arAntiStreakOfflineEnabled": @(self.arAntiStreakOfflineEnabled),
+        @"arAntiStreakPauseSec":       @(self.arAntiStreakPauseSec),
+        @"arAutoResetDaily":           @(self.arAutoResetDaily),
+        @"smartCoolMode":              @(self.smartCoolMode),
         @"statusPillHUDEnabled":     @(self.statusPillHUDEnabled),
         @"tapVerifyRetries":         @(self.tapVerifyRetries),
         @"hapticEnabled":            @(self.hapticEnabled),

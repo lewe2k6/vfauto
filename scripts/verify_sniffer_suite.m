@@ -23,8 +23,16 @@
         _foodMaxMerchantOrders     = 8000;
         _foodMallKeywords          = kDefaultFoodMallKeywords;
         _foodChainKeywords         = kDefaultFoodChainKeywords;
-        _foodAcceptLongDistance    = YES;
-        _minFoodDistanceKm         = 3.0;
+        _foodAcceptLongDistance     = YES;
+        _minFoodDistanceKm          = 3.0;
+        _arGuardEnabled             = YES;
+        _arEnterPct                 = 55;
+        _arExitPct                  = 60;
+        _arCriticalPct              = 52;
+        _arRecoveryMaxBikeKm        = 6.0;
+        _arAntiStreakOfflineEnabled = YES;
+        _arAntiStreakPauseSec       = 90;
+        _arAutoResetDaily           = YES;
     }
     return self;
 }
@@ -409,10 +417,10 @@ int main(int argc, const char *argv[]) {
                     elapsedOfflineMs);
 
         // ---------------------------------------------------------------------
-        // TEST 11: v5.5.2 Regression Guards — Food Pause 'NGHỈ 120s' & Active Trip 'TRONG CUỐC' Pill Rendering
+        // TEST 11: v5.6.0 Regression Guards — Food Pause 'NGHỈ 120s' & Active Trip 'TRONG CUỐC' Pill Rendering
         // ---------------------------------------------------------------------
-        ASSERT_TRUE([kCurrentDaemonVersion isEqualToString:@"5.5.2"],
-                    "kCurrentDaemonVersion must be 5.5.2 (got %s)", [kCurrentDaemonVersion UTF8String]);
+        ASSERT_TRUE([kCurrentDaemonVersion isEqualToString:@"5.6.0"],
+                    "kCurrentDaemonVersion must be 5.6.0 (got %s)", [kCurrentDaemonVersion UTF8String]);
         CGImageRef imgPause = [StealthStatusPillHUD createPillBitmapWithText:@"NGHỈ 120s"
                                                                    isCompact:YES
                                                                        bgRed:0.15 bgGreen:0.10 bgBlue:0.03 bgAlpha:0.91
@@ -1092,6 +1100,250 @@ int main(int argc, const char *argv[]) {
         cfg.rejectAllFood     = NO;
         cfg.filterBikeEnabled = NO;
         cfg.rejectAllBike     = NO;
+
+        // ---------------------------------------------------------------------
+        // TEST 19: v5.6.0 AR Guard (>50%) State Machine — Hysteresis, Cold-Start, Tiers & Server Blend
+        // ---------------------------------------------------------------------
+        cfg.arGuardEnabled      = YES;
+        cfg.arEnterPct          = 55;
+        cfg.arExitPct           = 60;
+        cfg.arCriticalPct       = 52;
+        cfg.filterBikeEnabled   = YES;
+        cfg.arRecoveryMaxBikeKm = 6.0;
+
+        double arEff = -1.0;
+        ARRecoveryTier arTier = ARRecoveryTierNormal;
+
+        // 19A: 0/0 cold start -> Normal
+        BOOL arAct = [OrderScanner computeARRecoveryWithAccepted:0 rejected:0 serverARPct:-1.0 serverAgeSec:9999.0
+                                               wasRecoveryActive:NO config:cfg outEffectivePct:&arEff outTier:&arTier];
+        ASSERT_TRUE(!arAct && arTier == ARRecoveryTierNormal && arEff < 0.0,
+                    "0/0 cold start must remain Normal (act=%d tier=%ld eff=%.1f)", arAct, (long)arTier, arEff);
+
+        // 19B: 0/1 (first bad order rejected) -> enters Tier 2 Critical (0% <= 52% & rej > acc)
+        arAct = [OrderScanner computeARRecoveryWithAccepted:0 rejected:1 serverARPct:-1.0 serverAgeSec:9999.0
+                                          wasRecoveryActive:NO config:cfg outEffectivePct:&arEff outTier:&arTier];
+        ASSERT_TRUE(arAct && arTier == ARRecoveryTierSoftAllClean && fabs(arEff - 0.0) < 0.1,
+                    "0/1 must enter Tier 2 Critical Recovery (act=%d tier=%ld eff=%.1f)", arAct, (long)arTier, arEff);
+
+        // 19C: 1/1 (50%) -> stays in Recovery (Tier 2)
+        arAct = [OrderScanner computeARRecoveryWithAccepted:1 rejected:1 serverARPct:-1.0 serverAgeSec:9999.0
+                                          wasRecoveryActive:YES config:cfg outEffectivePct:&arEff outTier:&arTier];
+        ASSERT_TRUE(arAct && arTier == ARRecoveryTierSoftAllClean && fabs(arEff - 50.0) < 0.1,
+                    "1/1 (50%%) must stay in Recovery (act=%d tier=%ld eff=%.1f)", arAct, (long)arTier, arEff);
+
+        // 19D: 2/1 (66.7% >= 60% & acc > rej) -> exits Recovery cleanly
+        arAct = [OrderScanner computeARRecoveryWithAccepted:2 rejected:1 serverARPct:-1.0 serverAgeSec:9999.0
+                                          wasRecoveryActive:YES config:cfg outEffectivePct:&arEff outTier:&arTier];
+        ASSERT_TRUE(!arAct && arTier == ARRecoveryTierNormal && arEff > 66.0,
+                    "2/1 (66.7%%) must exit Recovery back to Normal (act=%d tier=%ld eff=%.1f)", arAct, (long)arTier, arEff);
+
+        // 19E: Hysteresis (55% enter, 60% exit, 52% critical)
+        // 11/9 = 55.0% -> enters Tier 1 (SoftBike, since filterBikeEnabled=YES and 55% > 52%)
+        arAct = [OrderScanner computeARRecoveryWithAccepted:11 rejected:9 serverARPct:-1.0 serverAgeSec:9999.0
+                                          wasRecoveryActive:NO config:cfg outEffectivePct:&arEff outTier:&arTier];
+        ASSERT_TRUE(arAct && arTier == ARRecoveryTierSoftBike && fabs(arEff - 55.0) < 0.1,
+                    "11/9 (55%%) with filterBikeEnabled=YES must enter Tier 1 SoftBike (act=%d tier=%ld)", arAct, (long)arTier);
+
+        // 12/9 = 57.1% while already in Recovery -> STAYS in Tier 1 (Hysteresis < 60%)
+        arAct = [OrderScanner computeARRecoveryWithAccepted:12 rejected:9 serverARPct:-1.0 serverAgeSec:9999.0
+                                          wasRecoveryActive:YES config:cfg outEffectivePct:&arEff outTier:&arTier];
+        ASSERT_TRUE(arAct && arTier == ARRecoveryTierSoftBike,
+                    "12/9 (57.1%%) with wasRecoveryActive=YES must STAY in Tier 1 until >=60%% (act=%d tier=%ld)", arAct, (long)arTier);
+
+        // 12/9 = 57.1% while NOT in Recovery -> stays Normal (> 55%)
+        arAct = [OrderScanner computeARRecoveryWithAccepted:12 rejected:9 serverARPct:-1.0 serverAgeSec:9999.0
+                                          wasRecoveryActive:NO config:cfg outEffectivePct:&arEff outTier:&arTier];
+        ASSERT_TRUE(!arAct && arTier == ARRecoveryTierNormal,
+                    "12/9 (57.1%%) with wasRecoveryActive=NO must stay Normal (act=%d tier=%ld)", arAct, (long)arTier);
+
+        // 14/9 = 60.9% -> EXITS Recovery
+        arAct = [OrderScanner computeARRecoveryWithAccepted:14 rejected:9 serverARPct:-1.0 serverAgeSec:9999.0
+                                          wasRecoveryActive:YES config:cfg outEffectivePct:&arEff outTier:&arTier];
+        ASSERT_TRUE(!arAct && arTier == ARRecoveryTierNormal,
+                    "14/9 (60.9%% >= 60%%) must exit Recovery (act=%d tier=%ld)", arAct, (long)arTier);
+
+        // 11/9 = 55.0% when filterBikeEnabled=NO -> jumps straight to Tier 2 SoftAllClean (since Bike is already unfiltered!)
+        cfg.filterBikeEnabled = NO;
+        arAct = [OrderScanner computeARRecoveryWithAccepted:11 rejected:9 serverARPct:-1.0 serverAgeSec:9999.0
+                                          wasRecoveryActive:NO config:cfg outEffectivePct:&arEff outTier:&arTier];
+        ASSERT_TRUE(arAct && arTier == ARRecoveryTierSoftAllClean,
+                    "11/9 (55%%) when filterBikeEnabled=NO must enter Tier 2 SoftAllClean (act=%d tier=%ld)", arAct, (long)arTier);
+        cfg.filterBikeEnabled = YES;
+
+        // 19F: Server AR protective blend (local 8/4=66.7%, fresh GSM 3.20 server=53.5% -> triggers Tier 1; stale 3600s -> ignored)
+        arAct = [OrderScanner computeARRecoveryWithAccepted:8 rejected:4 serverARPct:53.5 serverAgeSec:45.0
+                                          wasRecoveryActive:NO config:cfg outEffectivePct:&arEff outTier:&arTier];
+        ASSERT_TRUE(arAct && arTier == ARRecoveryTierSoftBike && fabs(arEff - 53.5) < 0.1,
+                    "Fresh server AR 53.5%% (< local 66.7%%) must protectively trigger Tier 1 (act=%d tier=%ld eff=%.1f)", arAct, (long)arTier, arEff);
+        arAct = [OrderScanner computeARRecoveryWithAccepted:8 rejected:4 serverARPct:53.5 serverAgeSec:3600.0
+                                          wasRecoveryActive:NO config:cfg outEffectivePct:&arEff outTier:&arTier];
+        ASSERT_TRUE(!arAct && arTier == ARRecoveryTierNormal,
+                    "Stale server AR (3600s old) must be ignored (act=%d tier=%ld)", arAct, (long)arTier);
+
+        // 19G: Disabled AR Guard -> never triggers
+        cfg.arGuardEnabled = NO;
+        arAct = [OrderScanner computeARRecoveryWithAccepted:1 rejected:9 serverARPct:-1.0 serverAgeSec:9999.0
+                                          wasRecoveryActive:NO config:cfg outEffectivePct:&arEff outTier:&arTier];
+        ASSERT_TRUE(!arAct && arTier == ARRecoveryTierNormal, "Disabled AR Guard must never activate");
+        cfg.arGuardEnabled = YES;
+
+        // ---------------------------------------------------------------------
+        // TEST 20: v5.6.0 AR Recovery Order Decisions (Tier 1 vs Tier 2 vs Tier 1 Hard Rejects ALWAYS LOCKED!)
+        // ---------------------------------------------------------------------
+        cfg.autoAcceptBike           = YES;
+        cfg.filterBikeEnabled        = YES;
+        cfg.rejectAllBike            = NO;
+        cfg.minBikePriceVND          = 50000;
+        cfg.arRecoveryMaxBikeKm      = 6.0;
+        cfg.rejectAllFood            = YES;
+        cfg.expressBlockLongChau     = YES;
+        cfg.foodBlockMallAndBasement = YES;
+        cfg.foodBlockCrowdedChains   = YES;
+
+        NSDictionary *bikeFarCheapJson = @{
+            @"id": @"01HKCAB44HEK87D5KXJCFGBP01",
+            @"distance": @(12.5),
+            @"fee": @{ @"total_fee": @(34000), @"total_pay": @(34000) },
+            @"service": @{ @"display_name": @"Green Bike", @"service_type": @"BIKE" },
+            @"path": @[
+                @{ @"type": @"PICK UP", @"short_address": @"302 Cầu Giấy" },
+                @{ @"type": @"DROP OFF", @"short_address": @"27 Cổ Linh" }
+            ]
+        };
+        GSMSniffedOrder *bikeFarCheapOrd = [GSMOrderPayloadSniffer parseOrderFromJSONDictionary:bikeFarCheapJson sourceTag:@"TestV20BikeFar"];
+
+        NSDictionary *chainFoodJson = @{
+            @"id": @"01HKCAB44HEK87D5KXJCFGBP02",
+            @"distance": @(2.0),
+            @"fee": @{ @"total_fee": @(30000), @"total_pay": @(30000) },
+            @"service": @{ @"display_name": @"Green Food", @"service_type": @"FOOD-DELIVERY" },
+            @"path": @[
+                @{ @"type": @"PICK UP", @"name": @"Phê La - 45 Lý Thường Kiệt", @"short_address": @"45 Lý Thường Kiệt", @"address": @"45 Lý Thường Kiệt, Hoàn Kiếm, Hà Nội" },
+                @{ @"type": @"DROP OFF", @"short_address": @"120 Lê Duẩn", @"address": @"120 Lê Duẩn, Hoàn Kiếm, Hà Nội" }
+            ]
+        };
+        GSMSniffedOrder *chainFoodOrd = [GSMOrderPayloadSniffer parseOrderFromJSONDictionary:chainFoodJson sourceTag:@"TestV20Chain"];
+
+        // 20A: Tier 1 SoftBike (54%) -> short Bike (2.6km) ACCEPTED, far Bike (12.5km > 6km) REJECTED, Food REJECTED (rejectAllFood=YES), Express Long Chau REJECTED
+        [scanner setActiveARRecoveryTier:ARRecoveryTierSoftBike effectiveARPct:54.0];
+        NSString *r20 = nil;
+        BOOL ov20 = NO;
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:bikeSmallOrd config:cfg outReason:&r20] == OrderActionTapAccept,
+                    "Tier 1 AR Recovery MUST accept short Bike 24k (2.6km <= 6.0km) to recover AR (reason=%s)", [r20 UTF8String]);
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:bikeFarCheapOrd config:cfg outReason:&r20] == OrderActionTapRejectX,
+                    "Tier 1 AR Recovery MUST still reject far cheap Bike 34k (12.5km > 6.0km) (reason=%s)", [r20 UTF8String]);
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:exp1hLCOrd config:cfg outReason:&r20] == OrderActionTapRejectX,
+                    "Tier 1 AR Recovery MUST NEVER override Express Long Chau Hard Reject");
+        ASSERT_TRUE([scanner evaluateGreenFoodSniffedOrder:lowShortOrd config:cfg outReason:&r20 outIsARRecoveryOverride:&ov20] == OrderActionTapRejectX,
+                    "Tier 1 AR Recovery MUST keep rejectAllFood=YES active (only Tier 2 relaxes clean Food)");
+
+        // 20B: Tier 2 SoftAllClean Critical (51%) -> far Bike ACCEPTED, clean Food ACCEPTED even with rejectAllFood=YES,
+        // BUT TTTM Mall, Crowded Chain (Phê La), and Express Long Châu MUST STILL REJECT [X]!
+        [scanner setActiveARRecoveryTier:ARRecoveryTierSoftAllClean effectiveARPct:51.0];
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:bikeFarCheapOrd config:cfg outReason:&r20] == OrderActionTapAccept,
+                    "Tier 2 Critical AR Recovery MUST accept Bike even > 6km to protect >50%% AR");
+        ASSERT_TRUE([scanner evaluateGreenFoodSniffedOrder:lowShortOrd config:cfg outReason:&r20 outIsARRecoveryOverride:&ov20] == OrderActionTapAccept && ov20 == YES,
+                    "Tier 2 Critical AR Recovery MUST accept clean Food 15k even when rejectAllFood=YES (ov=%d reason=%s)", ov20, [r20 UTF8String]);
+        ASSERT_TRUE([scanner evaluateGreenFoodSniffedOrder:mallOrd config:cfg outReason:&r20 outIsARRecoveryOverride:&ov20] == OrderActionTapRejectX && ov20 == NO,
+                    "Tier 2 Critical AR Recovery MUST NEVER override TTTM/Basement Hard Reject (Vincom Bà Triệu)!");
+        ASSERT_TRUE([scanner evaluateGreenFoodSniffedOrder:chainFoodOrd config:cfg outReason:&r20 outIsARRecoveryOverride:&ov20] == OrderActionTapRejectX && ov20 == NO,
+                    "Tier 2 Critical AR Recovery MUST NEVER override Crowded Chain Hard Reject (Phê La)!");
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:exp1hLCOrd config:cfg outReason:&r20] == OrderActionTapRejectX,
+                    "Tier 2 Critical AR Recovery MUST NEVER override Express Long Chau Hard Reject!");
+
+        // Reset scanner AR tier cleanly
+        [scanner setActiveARRecoveryTier:ARRecoveryTierNormal effectiveARPct:-1.0];
+        cfg.rejectAllFood     = NO;
+        cfg.filterBikeEnabled = NO;
+
+        // ---------------------------------------------------------------------
+        // TEST 21: v5.6.0 GSM 3.20.0 Compatibility — Statistics/DriverIndex AR Sniffer, labelIncentive OCR Guard & AR Pills
+        // ---------------------------------------------------------------------
+        // 21A: Parse GSM 3.20.0 Statistics.acceptanceRate (0..1 fraction) & DriverIndexInfo (0..100 pct + rank)
+        double parsedSrvPct = -1.0;
+        NSString *parsedSrvRank = nil;
+        NSDictionary *statsJson320 = @{
+            @"code": @(0),
+            @"data": @{
+                @"acceptance_rate": @{ @"value": @(0.585) },
+                @"completion_rate": @{ @"value": @(0.96) }
+            }
+        };
+        BOOL okStats320 = [GSMOrderPayloadSniffer parseDriverStatsFromJSONDictionary:statsJson320
+                                                                outAcceptanceRatePct:&parsedSrvPct
+                                                                             outRank:&parsedSrvRank];
+        ASSERT_TRUE(okStats320 && fabs(parsedSrvPct - 58.5) < 0.05,
+                    "GSM 3.20 Statistics.acceptance_rate.value=0.585 must parse to 58.5%% (ok=%d pct=%.2f)", okStats320, parsedSrvPct);
+
+        NSDictionary *driverIdxJson320 = @{
+            @"data": @{
+                @"current_period": @{
+                    @"acceptance_rate": @(53.2),
+                    @"rank": @"risk",
+                    @"percentile_text": @"Top 60%"
+                }
+            }
+        };
+        BOOL okIdx320 = [GSMOrderPayloadSniffer parseDriverStatsFromJSONDictionary:driverIdxJson320
+                                                              outAcceptanceRatePct:&parsedSrvPct
+                                                                           outRank:&parsedSrvRank];
+        ASSERT_TRUE(okIdx320 && fabs(parsedSrvPct - 53.2) < 0.05 && [parsedSrvRank isEqualToString:@"risk"],
+                    "GSM 3.20 DriverIndexInfo must parse 53.2%% & rank='risk' (ok=%d pct=%.2f rank=%s)",
+                    okIdx320, parsedSrvPct, [parsedSrvRank UTF8String]);
+
+        // End-to-end WAL scan firing setDriverStatsProbeHandler:
+        __block double walSrvPct = -1.0;
+        __block NSString *walSrvRank = @"";
+        [sniffer setDriverStatsProbeHandler:^(double acceptanceRatePct, NSString *rankRaw, NSString *sourceTag) {
+            walSrvPct  = acceptanceRatePct;
+            walSrvRank = rankRaw ?: @"";
+        }];
+        NSString *tmpStatsWal = [NSTemporaryDirectory() stringByAppendingPathComponent:@"test_gsm320_stats.db-wal"];
+        NSString *rawStatsWal = @"SQLITE_WAL_HDR{\"data\":{\"current_period\":{\"acceptance_rate\":54.8,\"rank\":\"improve\"}}}TRAILER";
+        [rawStatsWal writeToFile:tmpStatsWal atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        NSMutableArray<GSMSniffedOrder *> *dummyStatsCands = [NSMutableArray array];
+        [sniffer scanFileTailAtPath:tmpStatsWal maxAgeSec:60.0 nowEpoch:[[NSDate date] timeIntervalSince1970]
+                        targetULIDs:@[] sourceTag:@"CacheWAL" intoCandidates:dummyStatsCands];
+        [sniffer flushPendingDriverStatsProbes];
+        [[NSFileManager defaultManager] removeItemAtPath:tmpStatsWal error:nil];
+        [sniffer setDriverStatsProbeHandler:nil];
+        ASSERT_TRUE(fabs(walSrvPct - 54.8) < 0.05 && [walSrvRank isEqualToString:@"improve"],
+                    "Passive WAL scan must extract GSM 3.20 acceptance_rate=54.8%% & rank='improve' (got %.2f / %s)",
+                    walSrvPct, [walSrvRank UTF8String]);
+
+        // 21B: GSM 3.20.0 PopupNetIncomeView.nib labelIncentive OCR fare guard
+        ASSERT_TRUE([scanner extractFareVNDFromString:@"+50.000đ"] == 0 &&
+                    [scanner extractFareVNDFromString:@"-15.000đ"] == 0 &&
+                    [scanner extractFareVNDFromString:@"Thưởng nhiệm vụ 50.000đ"] == 0 &&
+                    [scanner extractFareVNDFromString:@"Thưởng +25.000đ"] == 0 &&
+                    [scanner extractFareVNDFromString:@"Voucher giảm 20.000đ"] == 0,
+                    "GSM 3.20 labelIncentive / bonus / discount strings MUST NOT be extracted as order fare");
+        ASSERT_TRUE([scanner extractFareVNDFromString:@"35.000đ"] == 35000 &&
+                    [scanner extractFareVNDFromString:@"111.000đ"] == 111000 &&
+                    [scanner extractFareVNDFromString:@"24000đ"] == 24000,
+                    "Real order fare strings must still extract cleanly");
+
+        // 21C: Render both new AR Recovery HUD pills at 184x32px @2x
+        CGImageRef imgARSoft = [StealthStatusPillHUD createPillBitmapWithText:@"CỨU AR 54%"
+                                                                    isCompact:YES
+                                                                        bgRed:0.18 bgGreen:0.12 bgBlue:0.02 bgAlpha:0.92
+                                                                    borderRed:1.00 borderGreen:0.76 borderBlue:0.08
+                                                                       dotRed:1.00 dotGreen:0.82 dotBlue:0.12
+                                                                        scale:2.0];
+        ASSERT_TRUE(imgARSoft != NULL && CGImageGetWidth(imgARSoft) == 184 && CGImageGetHeight(imgARSoft) == 32,
+                    "AR Recovery Tier 1 'CỨU AR 54%%' pill must render cleanly at 184x32px");
+        if (imgARSoft) CGImageRelease(imgARSoft);
+
+        CGImageRef imgARCrit = [StealthStatusPillHUD createPillBitmapWithText:@"AR 51% GẤP"
+                                                                    isCompact:YES
+                                                                        bgRed:0.28 bgGreen:0.06 bgBlue:0.05 bgAlpha:0.93
+                                                                    borderRed:1.00 borderGreen:0.34 borderBlue:0.22
+                                                                       dotRed:1.00 dotGreen:0.38 dotBlue:0.25
+                                                                        scale:2.0];
+        ASSERT_TRUE(imgARCrit != NULL && CGImageGetWidth(imgARCrit) == 184 && CGImageGetHeight(imgARCrit) == 32,
+                    "AR Recovery Tier 2 'AR 51%% GẤP' pill must render cleanly at 184x32px");
+        if (imgARCrit) CGImageRelease(imgARCrit);
 
         printf("==> Verification Suite Complete: %d passed, %d failed.\n", gPasses, gFailures);
         return (gFailures == 0) ? 0 : 1;

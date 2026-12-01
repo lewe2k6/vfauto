@@ -545,13 +545,125 @@ static int runWatchdogMain(const char *execPath) {
 
 #pragma mark - Worker Process (Mobile 501 Session: Screen Capture, Vision OCR & HID Touch)
 
-static volatile BOOL gShouldExit         = NO;
-static volatile BOOL gNeedsReload        = YES;
-static volatile BOOL gSkipPauseRequested = NO;
-static volatile BOOL gResetCntRequested  = NO;
-static volatile BOOL gDiagRequested      = NO;
-static volatile double gAmbushUntilEpoch = 0.0;
-static int gWakeupPipe[2]                = { -1, -1 };
+static volatile BOOL gShouldExit           = NO;
+static volatile BOOL gNeedsReload          = YES;
+static volatile BOOL gSkipPauseRequested   = NO;
+static volatile BOOL gResetCntRequested    = NO;
+static volatile BOOL gSyncARStatsRequested = NO;
+static volatile BOOL gDiagRequested        = NO;
+static volatile BOOL gServerARUpdated      = NO;
+static volatile double gAmbushUntilEpoch   = 0.0;
+static int gWakeupPipe[2]                  = { -1, -1 };
+
+static NSLock *gServerARLock               = nil;
+static double gPendingServerARPct          = -1.0;
+static NSString *gPendingServerARRank      = nil;
+static NSString *gPendingServerARSource    = nil;
+static double gPendingServerAREpoch        = 0.0;
+
+static NSString *currentLocalDateYMD(void) {
+    time_t t = time(NULL);
+    struct tm tmBuf;
+    if (localtime_r(&t, &tmBuf) != NULL) {
+        return [NSString stringWithFormat:@"%04d-%02d-%02d",
+                tmBuf.tm_year + 1900, tmBuf.tm_mon + 1, tmBuf.tm_mday];
+    }
+    return @"";
+}
+
+static StealthPillMode activeScanningPillModeForState(RuntimeDaemonState *state, FilterConfig *config) {
+    if (!state || !config || !config.arGuardEnabled || state.arRecoveryTier == ARRecoveryTierNormal) {
+        return StealthPillModeScanning;
+    }
+    return (state.arRecoveryTier == ARRecoveryTierSoftAllClean)
+        ? StealthPillModeARRecoveryCrit
+        : StealthPillModeARRecoverySoft;
+}
+
+static BOOL refreshARGuardState(RuntimeDaemonState *state,
+                                FilterConfig *config,
+                                OrderScanner *scanner,
+                                double nowEpoch,
+                                BOOL logTransitions) {
+    if (!state || !config || !scanner) return NO;
+
+    BOOL stateChanged = NO;
+    NSString *todayYMD = currentLocalDateYMD();
+    if (todayYMD.length == 10) {
+        if (config.arAutoResetDaily &&
+            state.arTrackingDateYMD.length == 10 &&
+            ![state.arTrackingDateYMD isEqualToString:todayYMD]) {
+            state.statAcceptedCount = 0;
+            state.statRejectedCount = 0;
+            state.arRecoveryActive  = NO;
+            state.arRecoveryTier    = ARRecoveryTierNormal;
+            state.arEffectivePct    = -1.0;
+            state.arServerPct       = -1.0;
+            state.arServerSyncEpoch = 0.0;
+            state.arServerRank      = @"";
+            state.arTrackingDateYMD = todayYMD;
+            stateChanged = YES;
+            if (logTransitions) {
+                appendDaemonLog(@"[AR GUARD] Sang ngày mới %@ -> Tự reset sổ đếm tỉ lệ nhận về 0/0.", todayYMD);
+            }
+        } else if (state.arTrackingDateYMD.length == 0) {
+            state.arTrackingDateYMD = todayYMD;
+            stateChanged = YES;
+        }
+    }
+
+    ARRecoveryTier prevTier = state.arRecoveryTier;
+    BOOL prevActive         = state.arRecoveryActive;
+    double prevEffPct       = state.arEffectivePct;
+
+    double serverAge = (state.arServerSyncEpoch > 0.0) ? fabs(nowEpoch - state.arServerSyncEpoch) : 999999.0;
+    double newEffPct = -1.0;
+    ARRecoveryTier newTier = ARRecoveryTierNormal;
+    BOOL newActive = [OrderScanner computeARRecoveryWithAccepted:state.statAcceptedCount
+                                                        rejected:state.statRejectedCount
+                                                     serverARPct:state.arServerPct
+                                                    serverAgeSec:serverAge
+                                               wasRecoveryActive:state.arRecoveryActive
+                                                          config:config
+                                                 outEffectivePct:&newEffPct
+                                                         outTier:&newTier];
+
+    state.arRecoveryActive = newActive;
+    state.arRecoveryTier   = newTier;
+    state.arEffectivePct   = newEffPct;
+
+    [scanner setActiveARRecoveryTier:newTier effectiveARPct:newEffPct];
+    [StealthStatusPillHUD sharedHUD].currentAREffectivePct = newEffPct;
+
+    if (newTier != prevTier || newActive != prevActive || fabs(newEffPct - prevEffPct) >= 0.05) {
+        stateChanged = YES;
+    }
+
+    if (logTransitions && newTier != prevTier) {
+        if (newTier == ARRecoveryTierSoftBike) {
+            appendDaemonLog(@"[AR GUARD] Tỉ lệ nhận %.1f%% (%ld/%ld) -> BẬT CỨU AR BẬC 1 (Tự nới Bike <= %.1fkm để kéo nhanh lên >= %ld%%; vẫn khóa Food/TTTM/Chuỗi/Long Châu)",
+                            newEffPct >= 0.0 ? newEffPct : 0.0,
+                            (long)state.statAcceptedCount,
+                            (long)state.statRejectedCount,
+                            config.arRecoveryMaxBikeKm,
+                            (long)config.arExitPct);
+        } else if (newTier == ARRecoveryTierSoftAllClean) {
+            appendDaemonLog(@"[AR GUARD] Tỉ lệ nhận %.1f%% (%ld/%ld) -> BẬT CỨU AR GẤP BẬC 2 (Tự nới Bike + Food quán sạch để giữ > 50%%; vẫn khóa cứng TTTM/Hầm/Chuỗi/>%ld đơn/Long Châu)",
+                            newEffPct >= 0.0 ? newEffPct : 0.0,
+                            (long)state.statAcceptedCount,
+                            (long)state.statRejectedCount,
+                            (long)config.foodMaxMerchantOrders);
+        } else if (prevTier != ARRecoveryTierNormal) {
+            appendDaemonLog(@"[AR GUARD] Tỉ lệ nhận đã kéo về %.1f%% (%ld/%ld >= %ld%%) -> THOÁT CỨU AR, bật lại bộ lọc chặt bình thường!",
+                            newEffPct >= 0.0 ? newEffPct : 100.0,
+                            (long)state.statAcceptedCount,
+                            (long)state.statRejectedCount,
+                            (long)config.arExitPct);
+        }
+    }
+
+    return stateChanged;
+}
 
 static void initWakeupPipeIfNeeded(void) {
     if (gWakeupPipe[0] >= 0 && gWakeupPipe[1] >= 0) return;
@@ -631,7 +743,7 @@ static BOOL isFrontmostAppAllowedForScan(NSString *frontBid, FilterConfig *confi
 static NSString *buildPillToastSummaryForOrder(ScreenAnalysis *ana, BOOL isAccept, BOOL isDryRun) {
     NSString *verb = isDryRun
         ? (isAccept ? @"THỬ ĐỚP" : @"THỬ HỦY")
-        : (isAccept ? @"ĐỚP" : @"HỦY");
+        : (isAccept ? (ana && ana.isARRecoveryOverride ? @"CỨU AR" : @"ĐỚP") : @"HỦY");
     NSString *priceStr = (ana && ana.detectedPriceVND >= 1000)
         ? [NSString stringWithFormat:@"%ldk", (long)(ana.detectedPriceVND / 1000)]
         : @"";
@@ -854,7 +966,9 @@ static BOOL runOfflinePauseAndRestartCycle(FilterConfig **ioConfig,
                                            BOOL resumingExistingPause,
                                            BOOL *ioInActiveTrip,
                                            NSString *lastHandledOrderFp,
-                                           double lastHandledOrderEpoch) {
+                                           double lastHandledOrderEpoch,
+                                           NSInteger pauseOverrideSec,
+                                           NSString *pauseReasonTag) {
     FilterConfig *config = *ioConfig;
     gSkipPauseRequested = NO;
 
@@ -1023,11 +1137,12 @@ static BOOL runOfflinePauseAndRestartCycle(FilterConfig **ioConfig,
             return NO;
         }
 
-        NSInteger pauseSec = MAX(20, config.pauseDurationSec);
+        NSInteger pauseSec = (pauseOverrideSec > 0) ? MAX(20, pauseOverrideSec) : MAX(20, config.pauseDurationSec);
+        NSString *pTag = (pauseReasonTag.length > 0) ? pauseReasonTag : @"xả Food";
         double nowEpoch = [[NSDate date] timeIntervalSince1970];
         state.pauseEndEpoch        = nowEpoch + (double)pauseSec;
         state.workerHeartbeatEpoch = nowEpoch;
-        state.phaseDescription     = [NSString stringWithFormat:@"Đang nghỉ xả Food (%lds)...", (long)pauseSec];
+        state.phaseDescription     = [NSString stringWithFormat:@"Đang nghỉ %@ (%lds)...", pTag, (long)pauseSec];
         [state saveStateAndNotify:YES];
 
         // Update top-bar status pill to 'NGHỈ 120s' IMMEDIATELY (0ms) before the 1.2s network-flush delay & app kill!
@@ -1363,12 +1478,13 @@ static int runWorkerMain(void) {
         writeStringUnprotectedAtomically(myPidStr, kDaemonPidPath);
 
         dispatch_queue_t bgQ = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0);
-        int reloadTok = 0, stopTok = 0, skipTok = 0, resetCntTok = 0, diagTok = 0, mapRelayTok = 0;
+        int reloadTok = 0, stopTok = 0, skipTok = 0, resetCntTok = 0, syncARTok = 0, diagTok = 0, mapRelayTok = 0;
 
         notify_register_dispatch(kNotifyReloadConfig,  &reloadTok,   bgQ, ^(int t) { gNeedsReload = YES; triggerRealtimeOrderAmbushWakeup(0.0); });
         notify_register_dispatch(kNotifyStopDaemon,    &stopTok,     bgQ, ^(int t) { gShouldExit = YES; triggerRealtimeOrderAmbushWakeup(0.0); });
         notify_register_dispatch(kNotifySkipPause,     &skipTok,     bgQ, ^(int t) { gSkipPauseRequested = YES; triggerRealtimeOrderAmbushWakeup(0.0); });
         notify_register_dispatch(kNotifyResetCounters, &resetCntTok, bgQ, ^(int t) { gResetCntRequested = YES; triggerRealtimeOrderAmbushWakeup(0.0); });
+        notify_register_dispatch(kNotifySyncARStats,   &syncARTok,   bgQ, ^(int t) { gSyncARStatsRequested = YES; triggerRealtimeOrderAmbushWakeup(0.0); });
         notify_register_dispatch(kNotifyDiagCapture,   &diagTok,     bgQ, ^(int t) { gDiagRequested = YES; triggerRealtimeOrderAmbushWakeup(0.0); });
         notify_register_dispatch(kNotifySendMapRelay,  &mapRelayTok, bgQ, ^(int t) {
             processPendingMapRelayQueueIfAny(nil);
@@ -1407,6 +1523,24 @@ static int runWorkerMain(void) {
         HanoiFoodFilterEngine *foodEngine = [HanoiFoodFilterEngine sharedEngine];
         [[StealthStatusPillHUD sharedHUD] configureWithLogicalScreenSize:engine.logicalScreenSize
                                                                    scale:engine.screenScale];
+
+        if (!gServerARLock) {
+            gServerARLock = [[NSLock alloc] init];
+        }
+        refreshARGuardState(state, config, scanner, bootEpoch, NO);
+        [state saveStateAndNotify:YES];
+
+        // Passive GSM 3.20.0 Statistics / DriverIndexInfo acceptance_rate probe (0% extra CPU)
+        [[GSMOrderPayloadSniffer sharedSniffer] setDriverStatsProbeHandler:^(double acceptanceRatePct, NSString *rankRaw, NSString *sourceTag) {
+            [gServerARLock lock];
+            gPendingServerARPct    = acceptanceRatePct;
+            gPendingServerARRank   = [rankRaw copy];
+            gPendingServerARSource = [sourceTag copy];
+            gPendingServerAREpoch  = [[NSDate date] timeIntervalSince1970];
+            gServerARUpdated       = YES;
+            [gServerARLock unlock];
+            triggerRealtimeOrderAmbushWakeup(0.0);
+        }];
 
         // Passive Express/Partner Order Code Probe (0% extra CPU — logs partner_id & partner_trip_id from Cache.db-wal across offer -> post-accept -> ARRIVED)
         [[GSMOrderPayloadSniffer sharedSniffer] setPartnerProbeHandler:^(GSMSniffedOrder *ord) {
@@ -1464,7 +1598,7 @@ static int runWorkerMain(void) {
 
         // Seamlessly finish an in-progress Food Pause if revived mid-countdown
         if (state.pauseEndEpoch > bootEpoch + 2.0 && config.masterEnabled) {
-            runOfflinePauseAndRestartCycle(&config, state, engine, scanner, YES, &inActiveTripSession, nil, 0.0);
+            runOfflinePauseAndRestartCycle(&config, state, engine, scanner, YES, &inActiveTripSession, nil, 0.0, 0, nil);
         }
 
         NSInteger retryCount                  = 0;
@@ -1474,6 +1608,9 @@ static int runWorkerMain(void) {
         NSString *pendingHandledSniffedOrderId = nil;
         double lastHandledOrderEpoch          = 0.0;
         BOOL lastHandledWasAccept             = NO;
+        NSMutableArray<NSNumber *> *recentRejectEpochs = [NSMutableArray arrayWithCapacity:8];
+        double lastSeenUnactedPopupEpoch      = 0.0;
+        double lastAutoAcceptEpoch            = 0.0;
         BOOL wasInCoolSleep                   = NO;
         double lockedSinceEpoch               = 0.0;
         int coolSleepTickCounter              = 0;
@@ -1501,8 +1638,12 @@ static int runWorkerMain(void) {
                         spawnRoot(myLiveBinPath, @[@"--daemonize"]);
                     }
                     processPendingMapRelayQueueIfAny(config);
+                    BOOL arRolled = refreshARGuardState(state, config, scanner, now, YES);
+                    if (arRolled && state.statAcceptedCount == 0 && state.statRejectedCount == 0) {
+                        [recentRejectEpochs removeAllObjects];
+                    }
                     state.workerHeartbeatEpoch = now;
-                    [state saveStateAndNotify:NO];
+                    [state saveStateAndNotify:arRolled];
                     lastHeartbeatSaveEpoch = now;
                 }
 
@@ -1513,8 +1654,9 @@ static int runWorkerMain(void) {
                     }
                     config = reloaded;
                     gNeedsReload = NO;
+                    refreshARGuardState(state, config, scanner, now, YES);
                     state.workerHeartbeatEpoch = now;
-                    [state saveStateAndNotify:NO];
+                    [state saveStateAndNotify:YES];
                     lastHeartbeatSaveEpoch = now;
                     syncGoogleMapsSchemeInterceptionForConfig(config);
                     resetFrontmostAppMonitors();
@@ -1524,7 +1666,59 @@ static int runWorkerMain(void) {
                     gResetCntRequested = NO;
                     state.statAcceptedCount = 0;
                     state.statRejectedCount = 0;
+                    state.arRecoveryActive  = NO;
+                    state.arRecoveryTier    = ARRecoveryTierNormal;
+                    state.arEffectivePct    = -1.0;
+                    state.arServerPct       = -1.0;
+                    state.arServerSyncEpoch = 0.0;
+                    state.arServerRank      = @"";
+                    state.arTrackingDateYMD = currentLocalDateYMD();
+                    [recentRejectEpochs removeAllObjects];
+                    refreshARGuardState(state, config, scanner, now, NO);
                     [state saveStateAndNotify:YES];
+                }
+                if (gSyncARStatsRequested) {
+                    gSyncARStatsRequested = NO;
+                    RuntimeDaemonState *disk = [RuntimeDaemonState loadState];
+                    state.statAcceptedCount = MAX(0, disk.statAcceptedCount);
+                    state.statRejectedCount = MAX(0, disk.statRejectedCount);
+                    state.arRecoveryActive  = NO;
+                    state.arServerPct       = -1.0;
+                    state.arServerSyncEpoch = 0.0;
+                    state.arServerRank      = @"";
+                    state.arTrackingDateYMD = currentLocalDateYMD();
+                    [recentRejectEpochs removeAllObjects];
+                    refreshARGuardState(state, config, scanner, now, YES);
+                    [state saveStateAndNotify:YES];
+                    appendDaemonLog(@"[AR GUARD] Đã khớp tay sổ đếm: Nhận %ld / Hủy %ld (AR=%.1f%%, Bậc=%ld)",
+                                    (long)state.statAcceptedCount,
+                                    (long)state.statRejectedCount,
+                                    state.arEffectivePct >= 0.0 ? state.arEffectivePct : 100.0,
+                                    (long)state.arRecoveryTier);
+                    notify_post(kNotifyStatsUpdated);
+                }
+                if (gServerARUpdated) {
+                    double srvPct = -1.0, srvEpoch = 0.0;
+                    NSString *srvRank = @"", *srvSrc = @"WAL";
+                    [gServerARLock lock];
+                    gServerARUpdated = NO;
+                    srvPct   = gPendingServerARPct;
+                    srvRank  = gPendingServerARRank ?: @"";
+                    srvSrc   = gPendingServerARSource ?: @"WAL";
+                    srvEpoch = gPendingServerAREpoch;
+                    [gServerARLock unlock];
+                    if (srvPct >= 0.0 && srvPct <= 100.0) {
+                        state.arServerPct       = srvPct;
+                        state.arServerRank      = srvRank;
+                        state.arServerSyncEpoch = srvEpoch > 0.0 ? srvEpoch : now;
+                        refreshARGuardState(state, config, scanner, now, YES);
+                        [state saveStateAndNotify:YES];
+                        appendDaemonLog(@"[AR-SYNC] GSM 3.20 (%@): Tỉ lệ nhận server = %.1f%%%@",
+                                        srvSrc,
+                                        srvPct,
+                                        srvRank.length > 0 ? [NSString stringWithFormat:@" (Rank: %@)", srvRank] : @"");
+                        notify_post(kNotifyStatsUpdated);
+                    }
                 }
                 if (gDiagRequested) {
                     gDiagRequested = NO;
@@ -1682,7 +1876,7 @@ static int runWorkerMain(void) {
                     !engine.lastFrameLikelyHasOrderPopup &&
                     !engine.lastFrameHasBottomTealButton &&
                     !engine.lastFrameHasOrderHeaderAtTop) {
-                    [[StealthStatusPillHUD sharedHUD] updateWithMode:(inActiveTripSession ? StealthPillModeActiveTrip : StealthPillModeScanning)
+                    [[StealthStatusPillHUD sharedHUD] updateWithMode:(inActiveTripSession ? StealthPillModeActiveTrip : activeScanningPillModeForState(state, config))
                                                        acceptedCount:state.statAcceptedCount
                                                        rejectedCount:state.statRejectedCount
                                                    pauseRemainingSec:0
@@ -1715,7 +1909,7 @@ static int runWorkerMain(void) {
                             state.workerHeartbeatEpoch = now;
                             [state saveStateAndNotify:YES];
                         }
-                        [[StealthStatusPillHUD sharedHUD] updateWithMode:StealthPillModeScanning
+                        [[StealthStatusPillHUD sharedHUD] updateWithMode:activeScanningPillModeForState(state, config)
                                                            acceptedCount:state.statAcceptedCount
                                                            rejectedCount:state.statRejectedCount
                                                        pauseRemainingSec:0
@@ -1743,7 +1937,7 @@ static int runWorkerMain(void) {
                                                (frameChangedBeforeMark >= 16 && (now - lastFullOCREpoch) < highMotionInterval))) ||
                                              (inAmbushMode && frameChangedBeforeMark <= 6);
                     if (shouldSkipIdleOCR) {
-                        [[StealthStatusPillHUD sharedHUD] updateWithMode:(inActiveTripSession ? StealthPillModeActiveTrip : StealthPillModeScanning)
+                        [[StealthStatusPillHUD sharedHUD] updateWithMode:(inActiveTripSession ? StealthPillModeActiveTrip : activeScanningPillModeForState(state, config))
                                                            acceptedCount:state.statAcceptedCount
                                                            rejectedCount:state.statRejectedCount
                                                        pauseRemainingSec:0
@@ -1787,7 +1981,8 @@ static int runWorkerMain(void) {
                     postTransitionUntilEpoch = now + 0.85;
                 }
 
-                // 1. CẬP NHẬT TRẠNG THÁI ĐANG TRONG CHUYẾN (CHỐNG TẮT APP KHI TỪ CHỐI ĐƠN FOOD NỐI CHUYẾN)
+                // 1. CẬP NHẬT TRẠNG THÁI ĐANG TRONG CHUYẾN (CHỐNG TẮT APP KHI TỪ CHỐI ĐƠN FOOD NỐI CHUYẾN + ĐẾM ĐƠN TỰ BẤM NHẬN TAY)
+                BOOL wasInActiveTripBefore = inActiveTripSession;
                 if (ana.isPaymentConfirmScreen) {
                     inActiveTripSession = NO;
                 } else if (ana.isLobbyOnline || ana.isLobbyOffline) {
@@ -1796,9 +1991,25 @@ static int runWorkerMain(void) {
                 } else if (ana.isAnyActiveTripScreen) {
                     inActiveTripSession = YES;
                     consecutiveOfflineInterrupts = 0;
+                    if (!wasInActiveTripBefore &&
+                        lastSeenUnactedPopupEpoch > 0.0 &&
+                        (now - lastSeenUnactedPopupEpoch) <= 22.0 &&
+                        (now - lastAutoAcceptEpoch) > 22.0) {
+                        lastSeenUnactedPopupEpoch = 0.0;
+                        state.statAcceptedCount += 1;
+                        [recentRejectEpochs removeAllObjects];
+                        refreshARGuardState(state, config, scanner, now, YES);
+                        state.workerHeartbeatEpoch = now;
+                        [state saveStateAndNotify:YES];
+                        appendDaemonLog(@"[AR GUARD] Phát hiện tự bấm Nhận tay (+1) -> Nhận %ld / Hủy %ld (%.1f%%)",
+                                        (long)state.statAcceptedCount,
+                                        (long)state.statRejectedCount,
+                                        state.arEffectivePct >= 0.0 ? state.arEffectivePct : 100.0);
+                        notify_post(kNotifyStatsUpdated);
+                    }
                 }
 
-                [[StealthStatusPillHUD sharedHUD] updateWithMode:(inActiveTripSession ? StealthPillModeActiveTrip : StealthPillModeScanning)
+                [[StealthStatusPillHUD sharedHUD] updateWithMode:(inActiveTripSession ? StealthPillModeActiveTrip : activeScanningPillModeForState(state, config))
                                                    acceptedCount:state.statAcceptedCount
                                                    rejectedCount:state.statRejectedCount
                                                pauseRemainingSec:0
@@ -1848,6 +2059,7 @@ static int runWorkerMain(void) {
                     }
 
                     if (ana.orderAction == OrderActionSkipDisabled) {
+                        lastSeenUnactedPopupEpoch = now;
                         retryCount = 0;
                         bannerSwipeCountForPopup = 0;
                         NSString *sig = ana.orderReason ?: @"skip";
@@ -1925,6 +2137,7 @@ static int runWorkerMain(void) {
                         if (gShouldExit) break;
 
                         if (config.dryRunMode) {
+                            lastSeenUnactedPopupEpoch = now;
                             appendDaemonLog(@"[THỬ] %@ | Tâm (%.0f, %.0f) trễ %ums",
                                             ana.orderReason, ana.orderTargetPoint.x, ana.orderTargetPoint.y, rawDelayMs);
                             if (config.hapticEnabled) triggerHapticFeedback(isAccept);
@@ -1932,7 +2145,7 @@ static int runWorkerMain(void) {
                             [[StealthStatusPillHUD sharedHUD] showActionToastWithSummary:dryToast
                                                                                 isAccept:isAccept
                                                                              durationSec:2.5];
-                            [[StealthStatusPillHUD sharedHUD] updateWithMode:(inActiveTripSession ? StealthPillModeActiveTrip : StealthPillModeScanning)
+                            [[StealthStatusPillHUD sharedHUD] updateWithMode:(inActiveTripSession ? StealthPillModeActiveTrip : activeScanningPillModeForState(state, config))
                                                                acceptedCount:state.statAcceptedCount
                                                                rejectedCount:state.statRejectedCount
                                                            pauseRemainingSec:0
@@ -2126,12 +2339,20 @@ static int runWorkerMain(void) {
                                     if (confirmedGone) {
                                         inActiveTripSession = YES;
                                         consecutiveOfflineInterrupts = 0;
+                                        lastAutoAcceptEpoch = doneNow;
+                                        lastSeenUnactedPopupEpoch = 0.0;
+                                        [recentRejectEpochs removeAllObjects];
                                         state.statAcceptedCount += 1;
                                         state.phaseDescription = @"Đang trong chuyến xe / Canh nối chuyến";
                                     }
                                 } else {
                                     state.statRejectedCount += 1;
+                                    [recentRejectEpochs addObject:@(doneNow)];
+                                    while (recentRejectEpochs.count > 0 && (doneNow - [recentRejectEpochs.firstObject doubleValue]) > 180.0) {
+                                        [recentRejectEpochs removeObjectAtIndex:0];
+                                    }
                                 }
+                                refreshARGuardState(state, config, scanner, doneNow, YES);
                                 state.workerHeartbeatEpoch = doneNow;
                                 [state saveStateAndNotify:YES];
 
@@ -2146,7 +2367,7 @@ static int runWorkerMain(void) {
                                     [[StealthStatusPillHUD sharedHUD] showActionToastWithSummary:toastSummary
                                                                                         isAccept:isAccept
                                                                                      durationSec:2.5];
-                                    [[StealthStatusPillHUD sharedHUD] updateWithMode:(inActiveTripSession ? StealthPillModeActiveTrip : StealthPillModeScanning)
+                                    [[StealthStatusPillHUD sharedHUD] updateWithMode:(inActiveTripSession ? StealthPillModeActiveTrip : activeScanningPillModeForState(state, config))
                                                                        acceptedCount:state.statAcceptedCount
                                                                        rejectedCount:state.statRejectedCount
                                                                    pauseRemainingSec:0
@@ -2159,30 +2380,64 @@ static int runWorkerMain(void) {
 
                         [engine invalidateAnalyzedBaseline];
 
-                        // CASE 1: Nổ liền đơn thứ 2 ngay tức khắc sau khi vừa hủy Food -> Xử lý đơn mới luôn với độ trễ 0ms!
+                        // CASE 1: Nổ liền đơn thứ 2 ngay tức khắc sau khi vừa hủy -> Xử lý đơn mới luôn với độ trễ 0ms!
                         if (!isAccept && newOrderArrivedImmediately) {
                             appendDaemonLog(@"Nổ chèn đơn mới ngay lập tức -> Dừng Tắt app để vồ/xử lý đơn mới ngay!");
                             turboUntilEpoch = [[NSDate date] timeIntervalSince1970] + 6.5;
                             continue;
                         }
 
-                        // CASE 2: Đơn Food nổ kiểu NỐI CHUYẾN khi đang dở cuốc xe -> CHỈ TỪ CHỐI [X], TUYỆT ĐỐI KHÔNG TẮT APP!
-                        if (!isAccept && ana.isGreenFood && inActiveTripSession) {
-                            appendDaemonLog(@"Đã từ chối Food nối chuyến — Đang trong chuyến xe nên giữ nguyên cuốc, KHÔNG tắt app!");
-                            state.phaseDescription = @"Đang trong chuyến xe / Canh nối chuyến";
-                            state.workerHeartbeatEpoch = [[NSDate date] timeIntervalSince1970];
-                            [state saveStateAndNotify:YES];
+                        // CASE 2: Đơn hủy kiểu NỐI CHUYẾN khi đang dở cuốc xe -> CHỈ TỪ CHỐI [X], TUYỆT ĐỐI KHÔNG TẮT APP!
+                        if (!isAccept && inActiveTripSession) {
+                            if (ana.isGreenFood) {
+                                appendDaemonLog(@"Đã từ chối Food nối chuyến — Đang trong chuyến xe nên giữ nguyên cuốc, KHÔNG tắt app!");
+                                state.phaseDescription = @"Đang trong chuyến xe / Canh nối chuyến";
+                                state.workerHeartbeatEpoch = [[NSDate date] timeIntervalSince1970];
+                                [state saveStateAndNotify:YES];
+                            }
                             NSInteger cdTripMs = MAX(450, MIN(900, config.cooldownMs - 380));
                             usleep((useconds_t)(cdTripMs * 1000));
                             continue;
                         }
 
-                        // CASE 3: Ở sảnh chờ rảnh rỗi vừa hủy Food -> Vào quy trình Tắt nhận chuyến + Kill App (nếu nổ chèn đơn mới thì tự ngắt quay ra ngay!)
+                        // CASE 3A: Ở sảnh chờ rảnh rỗi vừa hủy Food -> Vào quy trình Tắt nhận chuyến + Kill App (nếu nổ chèn đơn mới thì tự ngắt quay ra ngay!)
                         if (!isAccept && ana.isGreenFood && config.pauseAfterRejectFood) {
-                            BOOL interruptedByNewOrder = runOfflinePauseAndRestartCycle(&config, state, engine, scanner, NO, &inActiveTripSession, lastHandledOrderFingerprint, lastHandledOrderEpoch);
-                            if (!interruptedByNewOrder && pendingHandledSniffedOrderId.length > 0) {
-                                [[GSMOrderPayloadSniffer sharedSniffer] markOrderHandled:pendingHandledSniffedOrderId];
-                                pendingHandledSniffedOrderId = nil;
+                            BOOL interruptedByNewOrder = runOfflinePauseAndRestartCycle(&config, state, engine, scanner, NO, &inActiveTripSession, lastHandledOrderFingerprint, lastHandledOrderEpoch, 0, @"xả Food");
+                            if (!interruptedByNewOrder) {
+                                [recentRejectEpochs removeAllObjects];
+                                if (pendingHandledSniffedOrderId.length > 0) {
+                                    [[GSMOrderPayloadSniffer sharedSniffer] markOrderHandled:pendingHandledSniffedOrderId];
+                                    pendingHandledSniffedOrderId = nil;
+                                }
+                            }
+                            if (interruptedByNewOrder && consecutiveOfflineInterrupts < 8) {
+                                consecutiveOfflineInterrupts++;
+                                turboUntilEpoch = [[NSDate date] timeIntervalSince1970] + 6.5;
+                                continue;
+                            }
+                            consecutiveOfflineInterrupts = 0;
+                            continue;
+                        }
+
+                        // CASE 3B: Anti-Streak Auto-Offline (cắt chuỗi xả đơn rác cho CẢ Bike / Express Long Châu / Food khi tắt pauseFood)
+                        // Kích hoạt khi bấm [X] >= 2 đơn liên tiếp trong 3 phút HOẶC vừa bấm [X] lúc AR sát ngưỡng an toàn (<= arEnterPct + 3%)!
+                        BOOL nearARFloor = (state.arEffectivePct >= 0.0 && state.arEffectivePct <= (double)(config.arEnterPct + 3));
+                        if (!isAccept &&
+                            config.arGuardEnabled &&
+                            config.arAntiStreakOfflineEnabled &&
+                            (recentRejectEpochs.count >= 2 || nearARFloor)) {
+                            NSInteger streakSec = MAX(20, config.arAntiStreakPauseSec);
+                            appendDaemonLog(@"[CẮT CHUỖI X] Đã hủy %lu đơn/3p (AR=%.1f%%) -> Tắt nhận chuyến nghỉ %lds tránh tụt dưới 50%%!",
+                                            (unsigned long)recentRejectEpochs.count,
+                                            state.arEffectivePct >= 0.0 ? state.arEffectivePct : 0.0,
+                                            (long)streakSec);
+                            BOOL interruptedByNewOrder = runOfflinePauseAndRestartCycle(&config, state, engine, scanner, NO, &inActiveTripSession, lastHandledOrderFingerprint, lastHandledOrderEpoch, streakSec, @"cắt chuỗi [X] giữ AR");
+                            if (!interruptedByNewOrder) {
+                                [recentRejectEpochs removeAllObjects];
+                                if (pendingHandledSniffedOrderId.length > 0) {
+                                    [[GSMOrderPayloadSniffer sharedSniffer] markOrderHandled:pendingHandledSniffedOrderId];
+                                    pendingHandledSniffedOrderId = nil;
+                                }
                             }
                             if (interruptedByNewOrder && consecutiveOfflineInterrupts < 8) {
                                 consecutiveOfflineInterrupts++;
@@ -2247,6 +2502,7 @@ static int runWorkerMain(void) {
         notify_cancel(stopTok);
         notify_cancel(skipTok);
         notify_cancel(resetCntTok);
+        notify_cancel(syncARTok);
         notify_cancel(diagTok);
         notify_cancel(mapRelayTok);
     }
