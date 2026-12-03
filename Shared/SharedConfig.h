@@ -7,7 +7,7 @@
 #ifdef MAP_RELAY_STANDALONE
 #define kAppBundleID            @"com.vn.utility.maprelay"
 #define kAppBundleFolderName    @"BanMapXanh.app"
-#define kCurrentDaemonVersion   @"5.6.1"
+#define kCurrentDaemonVersion   @"5.6.2"
 #define kConfigPlistPath        @"/var/mobile/Library/Preferences/com.vn.utility.maprelay.plist"
 #define kRuntimeStatePath       @"/var/mobile/Library/Preferences/com.vn.utility.maprelay.state.plist"
 #define kMapRelayQueuePath      @"/var/mobile/Library/Preferences/com.vn.utility.maprelay.maprelay.plist"
@@ -29,7 +29,7 @@
 #else
 #define kAppBundleID            @"com.vn.utility.batterycheck"
 #define kAppBundleFolderName    @"PinNhietDo.app"
-#define kCurrentDaemonVersion   @"5.6.1"
+#define kCurrentDaemonVersion   @"5.6.2"
 #define kConfigPlistPath        @"/var/mobile/Library/Preferences/com.vn.utility.batterycheck.plist"
 #define kRuntimeStatePath       @"/var/mobile/Library/Preferences/com.vn.utility.batterycheck.state.plist"
 #define kMapRelayQueuePath      @"/var/mobile/Library/Preferences/com.vn.utility.batterycheck.maprelay.plist"
@@ -97,7 +97,8 @@ typedef NS_ENUM(NSInteger, ARRecoveryTier) {
 @property (nonatomic, assign) double arServerPct;            // Passive server acceptance_rate from GSM 3.20.0 Statistics/DriverIndex (-1.0 if none)
 @property (nonatomic, assign) double arServerSyncEpoch;      // Wall-clock epoch when arServerPct was last observed
 @property (nonatomic, copy)   NSString *arServerRank;        // DriverIndexRank ("excellent"/"good"/"standard"/"improve"/"risk")
-@property (nonatomic, copy)   NSString *arTrackingDateYMD;   // Local YYYY-MM-DD for optional daily auto-reset
+@property (nonatomic, copy)   NSString *arTrackingDateYMD;   // Local YYYY-MM-DD (systemTimeZone) for 00:00 daily auto-reset
+@property (nonatomic, assign) BOOL arUnlockNotifiedToday;    // YES once daily 3-order Auto-Accept unlock alert fired
 
 + (instancetype)loadState;
 - (void)saveStateAndNotify:(BOOL)sendNotify;
@@ -134,7 +135,8 @@ typedef NS_ENUM(NSInteger, ARRecoveryTier) {
 @property (nonatomic, assign) double arRecoveryMaxBikeKm;      // Default 6.0 km (0 = any km; Tier 1 Recovery only relaxes short Bike <= 6.0 km)
 @property (nonatomic, assign) BOOL arAntiStreakOfflineEnabled; // Default YES (Auto-offline brief cooldown on >=2 consecutive [X] in 3m or [X] near floor)
 @property (nonatomic, assign) NSInteger arAntiStreakPauseSec;  // Default 90s (Cooldown duration to break spam-reject streaks)
-@property (nonatomic, assign) BOOL arAutoResetDaily;           // Default YES (Auto-reset local AR counter at 00:00 each day)
+@property (nonatomic, assign) BOOL arHardFloor50Protect;       // Default YES (Never auto-tap [X] if nextAR = acc/(acc+rej+1) < 50% — protects Auto-Accept unlock!)
+@property (nonatomic, assign) BOOL arAutoResetDaily;           // Default YES (Auto-reset local AR counter at 00:00 local VN time each day, independent of AR Guard)
 
 @property (nonatomic, assign) BOOL smartCoolMode;              // Default YES (0% OCR/GPU when outside driver app / locked)
 @property (nonatomic, assign) BOOL statusPillHUDEnabled;       // Default YES (Read-only 0%-touch status pill at x=215..307, y=2..18pt)
@@ -202,6 +204,94 @@ static inline NSString *NormalizeVNText(NSString *input) {
     [mutableStr replaceOccurrencesOfString:@"đ" withString:@"d" options:0 range:NSMakeRange(0, mutableStr.length)];
     CFStringTransform((__bridge CFMutableStringRef)mutableStr, NULL, kCFStringTransformStripCombiningMarks, false);
     return [mutableStr copy];
+}
+
+// Local calendar YYYY-MM-DD using NSCalendar + systemTimeZone (immune to root daemon UTC localtime_r drift!)
+static inline NSString *LocalCalendarDateYMDForEpoch(double epochSec, NSTimeZone *tzOverride) {
+    double useEpoch = (epochSec > 0.0) ? epochSec : [[NSDate date] timeIntervalSince1970];
+    NSTimeZone *tz = tzOverride;
+    if (!tz) {
+        static double sLastTZResetEpoch = 0.0;
+        if (fabs(useEpoch - sLastTZResetEpoch) >= 60.0) {
+            [NSTimeZone resetSystemTimeZone];
+            sLastTZResetEpoch = useEpoch;
+        }
+        tz = [NSTimeZone systemTimeZone];
+    }
+    NSCalendar *cal = [NSCalendar calendarWithIdentifier:NSCalendarIdentifierGregorian];
+    if (!cal) return @"";
+    cal.timeZone = tz ?: [NSTimeZone timeZoneForSecondsFromGMT:(7 * 3600)];
+    NSDate *dt = [NSDate dateWithTimeIntervalSince1970:useEpoch];
+    NSDateComponents *c = [cal components:(NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay) fromDate:dt];
+    if (c.year < 2000 || c.month < 1 || c.month > 12 || c.day < 1 || c.day > 31) return @"";
+    return [NSString stringWithFormat:@"%04ld-%02ld-%02ld", (long)c.year, (long)c.month, (long)c.day];
+}
+
+// Shared 00:00 daily rollover helper (used by pind worker, SecretConfigViewController UI, and verification suite).
+// Runs whenever cfg.arAutoResetDaily == YES (100% independent of cfg.arGuardEnabled!).
+// Returns YES strictly when a midnight day rollover reset occurred.
+static inline BOOL ApplyDailyMidnightResetToState(RuntimeDaemonState *st,
+                                                  FilterConfig *cfg,
+                                                  double nowEpoch,
+                                                  NSTimeZone *tzOverride,
+                                                  NSString * __strong *outPrevSummary) {
+    if (outPrevSummary) *outPrevSummary = nil;
+    if (!st || !cfg) return NO;
+
+    double useEpoch = (nowEpoch > 0.0) ? nowEpoch : [[NSDate date] timeIntervalSince1970];
+    NSString *todayYMD = LocalCalendarDateYMDForEpoch(useEpoch, tzOverride);
+    if (todayYMD.length != 10) return NO;
+
+    BOOL shouldRollover = NO;
+    NSString *prevDateLabel = @"";
+
+    if (st.arTrackingDateYMD.length == 10) {
+        if (![st.arTrackingDateYMD isEqualToString:todayYMD]) {
+            shouldRollover = YES;
+            prevDateLabel = st.arTrackingDateYMD;
+        }
+    } else {
+        // Legacy state migration: if arTrackingDateYMD was never stamped yet, check workerHeartbeatEpoch!
+        if ((st.statAcceptedCount > 0 || st.statRejectedCount > 0 || st.arServerPct >= 0.0) &&
+            st.workerHeartbeatEpoch > 0.0) {
+            NSString *hbYMD = LocalCalendarDateYMDForEpoch(st.workerHeartbeatEpoch, tzOverride);
+            if (hbYMD.length == 10 && ![hbYMD isEqualToString:todayYMD]) {
+                shouldRollover = YES;
+                prevDateLabel = hbYMD;
+            }
+        }
+    }
+
+    if (cfg.arAutoResetDaily && shouldRollover) {
+        NSInteger prevAcc = MAX(0, st.statAcceptedCount);
+        NSInteger prevRej = MAX(0, st.statRejectedCount);
+        NSInteger prevTot = prevAcc + prevRej;
+        if (outPrevSummary) {
+            if (prevTot > 0) {
+                double prevPct = 100.0 * (double)prevAcc / (double)prevTot;
+                *outPrevSummary = [NSString stringWithFormat:@"[00:00 RESET] Tổng kết %@: Nhận %ld / Hủy %ld (%.1f%%) -> Sang ngày mới %@ (0/0)!",
+                                   prevDateLabel, (long)prevAcc, (long)prevRej, prevPct, todayYMD];
+            } else {
+                *outPrevSummary = [NSString stringWithFormat:@"[00:00 RESET] Sang ngày mới %@ -> Đã đưa bộ đếm về 0/0!", todayYMD];
+            }
+        }
+        st.statAcceptedCount     = 0;
+        st.statRejectedCount     = 0;
+        st.arRecoveryActive      = NO;
+        st.arRecoveryTier        = ARRecoveryTierNormal;
+        st.arEffectivePct        = -1.0;
+        st.arServerPct           = -1.0;
+        st.arServerSyncEpoch     = 0.0;
+        st.arServerRank          = @"";
+        st.arUnlockNotifiedToday = NO;
+        st.arTrackingDateYMD     = todayYMD;
+        return YES;
+    }
+
+    if (st.arTrackingDateYMD.length == 0 && !shouldRollover) {
+        st.arTrackingDateYMD = todayYMD;
+    }
+    return NO;
 }
 
 // Daemon, App Lifecycle, Map Relay & System Helpers (implemented in TSUtil.m)

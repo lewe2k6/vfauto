@@ -561,16 +561,6 @@ static NSString *gPendingServerARRank      = nil;
 static NSString *gPendingServerARSource    = nil;
 static double gPendingServerAREpoch        = 0.0;
 
-static NSString *currentLocalDateYMD(void) {
-    time_t t = time(NULL);
-    struct tm tmBuf;
-    if (localtime_r(&t, &tmBuf) != NULL) {
-        return [NSString stringWithFormat:@"%04d-%02d-%02d",
-                tmBuf.tm_year + 1900, tmBuf.tm_mon + 1, tmBuf.tm_mday];
-    }
-    return @"";
-}
-
 static StealthPillMode activeScanningPillModeForState(RuntimeDaemonState *state, FilterConfig *config) {
     if (!state || !config || !config.arGuardEnabled || state.arRecoveryTier == ARRecoveryTierNormal) {
         return StealthPillModeScanning;
@@ -580,36 +570,58 @@ static StealthPillMode activeScanningPillModeForState(RuntimeDaemonState *state,
         : StealthPillModeARRecoverySoft;
 }
 
+static BOOL checkAndNotify3OrderUnlock(RuntimeDaemonState *state,
+                                       FilterConfig *config,
+                                       BOOL inActiveTripSession) {
+    if (!state || !config || state.arUnlockNotifiedToday) return NO;
+    if (state.statAcceptedCount < 3) return NO;
+    BOOL arAtLeast50 = (state.arEffectivePct >= 50.0) || (state.statAcceptedCount >= state.statRejectedCount);
+    if (!arAtLeast50) return NO;
+
+    state.arUnlockNotifiedToday = YES;
+    double dispPct = (state.arEffectivePct >= 0.0)
+        ? state.arEffectivePct
+        : (100.0 * (double)state.statAcceptedCount / (double)MAX(1, state.statAcceptedCount + state.statRejectedCount));
+    appendDaemonLog(@"[MỞ KHÓA AUTO] Đã đủ %ld đơn trong ngày (AR=%.1f%% >= 50%%) -> Vào 'Cài đặt chuyến' tắt 'Tự động nhận đơn' ngay để bot lọc toàn quyền!",
+                    (long)state.statAcceptedCount, dispPct);
+    if (config.hapticEnabled) {
+        triggerHapticFeedback(YES);
+    }
+    if (!isDeviceScreenLocked() && config.masterEnabled && config.statusPillHUDEnabled) {
+        [[StealthStatusPillHUD sharedHUD] showActionToastWithSummary:@"ĐỦ 3 ĐƠN • TẮT AUTO!"
+                                                            isAccept:YES
+                                                         durationSec:4.0];
+        [[StealthStatusPillHUD sharedHUD] updateWithMode:(inActiveTripSession ? StealthPillModeActiveTrip : activeScanningPillModeForState(state, config))
+                                           acceptedCount:state.statAcceptedCount
+                                           rejectedCount:state.statRejectedCount
+                                       pauseRemainingSec:0
+                                       orderPopupVisible:NO
+                                                 enabled:YES];
+    }
+    return YES;
+}
+
 static BOOL refreshARGuardState(RuntimeDaemonState *state,
                                 FilterConfig *config,
                                 OrderScanner *scanner,
                                 double nowEpoch,
-                                BOOL logTransitions) {
+                                BOOL logTransitions,
+                                BOOL *outDidMidnightReset) {
+    if (outDidMidnightReset) *outDidMidnightReset = NO;
     if (!state || !config || !scanner) return NO;
 
     BOOL stateChanged = NO;
-    NSString *todayYMD = currentLocalDateYMD();
-    if (todayYMD.length == 10) {
-        if (config.arAutoResetDaily &&
-            state.arTrackingDateYMD.length == 10 &&
-            ![state.arTrackingDateYMD isEqualToString:todayYMD]) {
-            state.statAcceptedCount = 0;
-            state.statRejectedCount = 0;
-            state.arRecoveryActive  = NO;
-            state.arRecoveryTier    = ARRecoveryTierNormal;
-            state.arEffectivePct    = -1.0;
-            state.arServerPct       = -1.0;
-            state.arServerSyncEpoch = 0.0;
-            state.arServerRank      = @"";
-            state.arTrackingDateYMD = todayYMD;
-            stateChanged = YES;
-            if (logTransitions) {
-                appendDaemonLog(@"[AR GUARD] Sang ngày mới %@ -> Tự reset sổ đếm tỉ lệ nhận về 0/0.", todayYMD);
-            }
-        } else if (state.arTrackingDateYMD.length == 0) {
-            state.arTrackingDateYMD = todayYMD;
-            stateChanged = YES;
+    NSString *prevDateYMD = state.arTrackingDateYMD ?: @"";
+    NSString *midnightSummary = nil;
+    BOOL didMidnightReset = ApplyDailyMidnightResetToState(state, config, nowEpoch, nil, &midnightSummary);
+    if (didMidnightReset) {
+        stateChanged = YES;
+        if (outDidMidnightReset) *outDidMidnightReset = YES;
+        if (logTransitions && midnightSummary.length > 0) {
+            appendDaemonLog(@"%@", midnightSummary);
         }
+    } else if (![prevDateYMD isEqualToString:(state.arTrackingDateYMD ?: @"")]) {
+        stateChanged = YES;
     }
 
     ARRecoveryTier prevTier = state.arRecoveryTier;
@@ -632,7 +644,10 @@ static BOOL refreshARGuardState(RuntimeDaemonState *state,
     state.arRecoveryTier   = newTier;
     state.arEffectivePct   = newEffPct;
 
-    [scanner setActiveARRecoveryTier:newTier effectiveARPct:newEffPct];
+    [scanner setActiveARRecoveryTier:newTier
+                      effectiveARPct:newEffPct
+                            accepted:state.statAcceptedCount
+                            rejected:state.statRejectedCount];
     [StealthStatusPillHUD sharedHUD].currentAREffectivePct = newEffPct;
 
     if (newTier != prevTier || newActive != prevActive || fabs(newEffPct - prevEffPct) >= 0.05) {
@@ -1202,16 +1217,28 @@ static BOOL runOfflinePauseAndRestartCycle(FilterConfig **ioConfig,
             }
             if (gResetCntRequested) {
                 gResetCntRequested = NO;
-                state.statAcceptedCount = 0;
-                state.statRejectedCount = 0;
-                state.workerHeartbeatEpoch = [[NSDate date] timeIntervalSince1970];
+                double resetNow = [[NSDate date] timeIntervalSince1970];
+                state.statAcceptedCount     = 0;
+                state.statRejectedCount     = 0;
+                state.arRecoveryActive      = NO;
+                state.arRecoveryTier        = ARRecoveryTierNormal;
+                state.arEffectivePct        = -1.0;
+                state.arServerPct           = -1.0;
+                state.arServerSyncEpoch     = 0.0;
+                state.arServerRank          = @"";
+                state.arUnlockNotifiedToday = NO;
+                state.arTrackingDateYMD     = LocalCalendarDateYMDForEpoch(resetNow, nil);
+                refreshARGuardState(state, config, scanner, resetNow, NO, NULL);
+                state.workerHeartbeatEpoch  = resetNow;
                 [state saveStateAndNotify:YES];
             }
 
             double cur = [[NSDate date] timeIntervalSince1970];
             if (cur - lastHbSave >= 3.0) {
+                BOOL didPauseMidnight = NO;
+                BOOL arChangedInPause = refreshARGuardState(state, config, scanner, cur, YES, &didPauseMidnight);
                 state.workerHeartbeatEpoch = cur;
-                [state saveStateAndNotify:NO];
+                [state saveStateAndNotify:(arChangedInPause || didPauseMidnight)];
                 lastHbSave = cur;
             }
 
@@ -1325,8 +1352,10 @@ static BOOL runOfflinePauseAndRestartCycle(FilterConfig **ioConfig,
         while (!gShouldExit && isDeviceScreenLocked()) {
             double cur = [[NSDate date] timeIntervalSince1970];
             if (cur - lastHbSave >= 3.0) {
+                BOOL didLockMidnight = NO;
+                BOOL arChangedLock = refreshARGuardState(state, config, scanner, cur, YES, &didLockMidnight);
                 state.workerHeartbeatEpoch = cur;
-                [state saveStateAndNotify:NO];
+                [state saveStateAndNotify:(arChangedLock || didLockMidnight)];
                 lastHbSave = cur;
             }
             usleep(450000);
@@ -1533,7 +1562,7 @@ static int runWorkerMain(void) {
         if (!gServerARLock) {
             gServerARLock = [[NSLock alloc] init];
         }
-        refreshARGuardState(state, config, scanner, bootEpoch, NO);
+        refreshARGuardState(state, config, scanner, bootEpoch, YES, NULL);
         [state saveStateAndNotify:YES];
 
         // Passive GSM 3.20.0 Statistics / DriverIndexInfo acceptance_rate probe (0% extra CPU)
@@ -1617,6 +1646,8 @@ static int runWorkerMain(void) {
         NSMutableArray<NSNumber *> *recentRejectEpochs = [NSMutableArray arrayWithCapacity:8];
         double lastSeenUnactedPopupEpoch      = 0.0;
         double lastAutoAcceptEpoch            = 0.0;
+        BOOL seenLobbyOnlineBeforeTrip        = NO;
+        double lastLobbyOnlineEpoch           = 0.0;
         BOOL wasInCoolSleep                   = NO;
         double lockedSinceEpoch               = 0.0;
         int coolSleepTickCounter              = 0;
@@ -1644,12 +1675,30 @@ static int runWorkerMain(void) {
                         spawnRoot(myLiveBinPath, @[@"--daemonize"]);
                     }
                     processPendingMapRelayQueueIfAny(config);
-                    BOOL arRolled = refreshARGuardState(state, config, scanner, now, YES);
-                    if (arRolled && state.statAcceptedCount == 0 && state.statRejectedCount == 0) {
+                    BOOL didMidnight = NO;
+                    BOOL arRolled = refreshARGuardState(state, config, scanner, now, YES, &didMidnight);
+                    if (didMidnight) {
                         [recentRejectEpochs removeAllObjects];
+                        lastSeenUnactedPopupEpoch   = 0.0;
+                        lastHandledOrderFingerprint = nil;
+                        lastHandledOrderEpoch       = 0.0;
+                        lastHandledWasAccept        = NO;
+                        seenLobbyOnlineBeforeTrip   = NO;
+                        lastLobbyOnlineEpoch        = 0.0;
+                        if (!isDeviceScreenLocked() && config.masterEnabled && config.statusPillHUDEnabled) {
+                            [[StealthStatusPillHUD sharedHUD] showActionToastWithSummary:@"00:00 RESET 0/0"
+                                                                                isAccept:YES
+                                                                             durationSec:3.0];
+                            [[StealthStatusPillHUD sharedHUD] updateWithMode:(inActiveTripSession ? StealthPillModeActiveTrip : StealthPillModeScanning)
+                                                               acceptedCount:0
+                                                               rejectedCount:0
+                                                           pauseRemainingSec:0
+                                                           orderPopupVisible:NO
+                                                                     enabled:YES];
+                        }
                     }
                     state.workerHeartbeatEpoch = now;
-                    [state saveStateAndNotify:arRolled];
+                    [state saveStateAndNotify:(arRolled || didMidnight)];
                     lastHeartbeatSaveEpoch = now;
                 }
 
@@ -1660,7 +1709,11 @@ static int runWorkerMain(void) {
                     }
                     config = reloaded;
                     gNeedsReload = NO;
-                    refreshARGuardState(state, config, scanner, now, YES);
+                    BOOL didReloadMidnight = NO;
+                    refreshARGuardState(state, config, scanner, now, YES, &didReloadMidnight);
+                    if (didReloadMidnight) {
+                        [recentRejectEpochs removeAllObjects];
+                    }
                     state.workerHeartbeatEpoch = now;
                     [state saveStateAndNotify:YES];
                     lastHeartbeatSaveEpoch = now;
@@ -1670,31 +1723,33 @@ static int runWorkerMain(void) {
                 }
                 if (gResetCntRequested) {
                     gResetCntRequested = NO;
-                    state.statAcceptedCount = 0;
-                    state.statRejectedCount = 0;
-                    state.arRecoveryActive  = NO;
-                    state.arRecoveryTier    = ARRecoveryTierNormal;
-                    state.arEffectivePct    = -1.0;
-                    state.arServerPct       = -1.0;
-                    state.arServerSyncEpoch = 0.0;
-                    state.arServerRank      = @"";
-                    state.arTrackingDateYMD = currentLocalDateYMD();
+                    state.statAcceptedCount     = 0;
+                    state.statRejectedCount     = 0;
+                    state.arRecoveryActive      = NO;
+                    state.arRecoveryTier        = ARRecoveryTierNormal;
+                    state.arEffectivePct        = -1.0;
+                    state.arServerPct           = -1.0;
+                    state.arServerSyncEpoch     = 0.0;
+                    state.arServerRank          = @"";
+                    state.arUnlockNotifiedToday = NO;
+                    state.arTrackingDateYMD     = LocalCalendarDateYMDForEpoch(now, nil);
                     [recentRejectEpochs removeAllObjects];
-                    refreshARGuardState(state, config, scanner, now, NO);
+                    refreshARGuardState(state, config, scanner, now, NO, NULL);
                     [state saveStateAndNotify:YES];
                 }
                 if (gSyncARStatsRequested) {
                     gSyncARStatsRequested = NO;
                     RuntimeDaemonState *disk = [RuntimeDaemonState loadState];
-                    state.statAcceptedCount = MAX(0, disk.statAcceptedCount);
-                    state.statRejectedCount = MAX(0, disk.statRejectedCount);
-                    state.arRecoveryActive  = NO;
-                    state.arServerPct       = -1.0;
-                    state.arServerSyncEpoch = 0.0;
-                    state.arServerRank      = @"";
-                    state.arTrackingDateYMD = currentLocalDateYMD();
+                    state.statAcceptedCount     = MAX(0, disk.statAcceptedCount);
+                    state.statRejectedCount     = MAX(0, disk.statRejectedCount);
+                    state.arRecoveryActive      = NO;
+                    state.arServerPct           = -1.0;
+                    state.arServerSyncEpoch     = 0.0;
+                    state.arServerRank          = @"";
+                    state.arUnlockNotifiedToday = (state.statAcceptedCount >= 3);
+                    state.arTrackingDateYMD     = LocalCalendarDateYMDForEpoch(now, nil);
                     [recentRejectEpochs removeAllObjects];
-                    refreshARGuardState(state, config, scanner, now, YES);
+                    refreshARGuardState(state, config, scanner, now, YES, NULL);
                     [state saveStateAndNotify:YES];
                     appendDaemonLog(@"[AR GUARD] Đã khớp tay sổ đếm: Nhận %ld / Hủy %ld (AR=%.1f%%, Bậc=%ld)",
                                     (long)state.statAcceptedCount,
@@ -1717,7 +1772,7 @@ static int runWorkerMain(void) {
                         state.arServerPct       = srvPct;
                         state.arServerRank      = srvRank;
                         state.arServerSyncEpoch = srvEpoch > 0.0 ? srvEpoch : now;
-                        refreshARGuardState(state, config, scanner, now, YES);
+                        refreshARGuardState(state, config, scanner, now, YES, NULL);
                         [state saveStateAndNotify:YES];
                         appendDaemonLog(@"[AR-SYNC] GSM 3.20 (%@): Tỉ lệ nhận server = %.1f%%%@",
                                         srvSrc,
@@ -1746,6 +1801,7 @@ static int runWorkerMain(void) {
                 BOOL screenLocked = isDeviceScreenLocked();
                 if (screenLocked) {
                     [[StealthStatusPillHUD sharedHUD] hideImmediately];
+                    seenLobbyOnlineBeforeTrip = NO;
                     if (lockedSinceEpoch <= 0.0) {
                         lockedSinceEpoch = now;
                     }
@@ -1772,6 +1828,19 @@ static int runWorkerMain(void) {
                     [engine invalidateAnalyzedBaseline];
                     // Rebuild CAContext cleanly on unlock in case backboardd/CARenderServer invalidated remote contexts during display sleep
                     [[StealthStatusPillHUD sharedHUD] invalidateAndResetContext];
+                    BOOL didUnlockMidnight = NO;
+                    BOOL arUnlockChanged = refreshARGuardState(state, config, scanner, now, YES, &didUnlockMidnight);
+                    if (didUnlockMidnight) {
+                        [recentRejectEpochs removeAllObjects];
+                        lastSeenUnactedPopupEpoch   = 0.0;
+                        lastHandledOrderFingerprint = nil;
+                        lastHandledOrderEpoch       = 0.0;
+                        lastHandledWasAccept        = NO;
+                    }
+                    if (arUnlockChanged || didUnlockMidnight) {
+                        state.workerHeartbeatEpoch = now;
+                        [state saveStateAndNotify:YES];
+                    }
                     turboUntilEpoch = now + 3.0;
                     malloc_zone_pressure_relief(NULL, 0);
                     lastPressureReliefEpoch = now;
@@ -1811,6 +1880,7 @@ static int runWorkerMain(void) {
                     if (!canScan) {
                         if (!wasInCoolSleep) {
                             wasInCoolSleep = YES;
+                            seenLobbyOnlineBeforeTrip = NO;
                             retryCount = 0;
                             bannerSwipeCountForPopup = 0;
                             [engine invalidateAnalyzedBaseline];
@@ -1908,6 +1978,8 @@ static int runWorkerMain(void) {
                     // We know with 100% certainty: in Lobby Online, NO order popup, NO '0.0/8' modal sheet -> SKIP Vision OCR & 0 CIImage alloc!
                     // During Ambush Mode (after kqueue detects a new order ULID), strobe the 0.02ms pixel sensors every 25ms until the card slides up!
                     if (engine.lastFrameLikelyHasLobbyPowerButton && frameChangedBeforeMark < 28) {
+                        seenLobbyOnlineBeforeTrip = YES;
+                        lastLobbyOnlineEpoch = now;
                         if (inActiveTripSession ||
                             ![state.phaseDescription isEqualToString:@"Đang trực tuyến / Canh đơn"]) {
                             inActiveTripSession = NO;
@@ -1987,13 +2059,20 @@ static int runWorkerMain(void) {
                     postTransitionUntilEpoch = now + 0.85;
                 }
 
-                // 1. CẬP NHẬT TRẠNG THÁI ĐANG TRONG CHUYẾN (CHỐNG TẮT APP KHI TỪ CHỐI ĐƠN FOOD NỐI CHUYẾN + ĐẾM ĐƠN TỰ BẤM NHẬN TAY)
+                // 1. CẬP NHẬT TRẠNG THÁI ĐANG TRONG CHUYẾN (CHỐNG TẮT APP KHI TỪ CHỐI ĐƠN FOOD NỐI CHUYẾN + ĐẾM ĐƠN NHẬN TAY & TỰ ĐỘNG NHẬN XANH SM)
                 BOOL wasInActiveTripBefore = inActiveTripSession;
                 if (ana.isPaymentConfirmScreen) {
                     inActiveTripSession = NO;
-                } else if (ana.isLobbyOnline || ana.isLobbyOffline) {
+                    seenLobbyOnlineBeforeTrip = NO;
+                } else if (ana.isLobbyOnline) {
                     inActiveTripSession = NO;
                     consecutiveOfflineInterrupts = 0;
+                    seenLobbyOnlineBeforeTrip = YES;
+                    lastLobbyOnlineEpoch = now;
+                } else if (ana.isLobbyOffline) {
+                    inActiveTripSession = NO;
+                    consecutiveOfflineInterrupts = 0;
+                    seenLobbyOnlineBeforeTrip = NO;
                 } else if (ana.isAnyActiveTripScreen) {
                     inActiveTripSession = YES;
                     consecutiveOfflineInterrupts = 0;
@@ -2002,12 +2081,34 @@ static int runWorkerMain(void) {
                         (now - lastSeenUnactedPopupEpoch) <= 22.0 &&
                         (now - lastAutoAcceptEpoch) > 22.0) {
                         lastSeenUnactedPopupEpoch = 0.0;
+                        seenLobbyOnlineBeforeTrip = NO;
+                        lastLobbyOnlineEpoch = 0.0;
                         state.statAcceptedCount += 1;
                         [recentRejectEpochs removeAllObjects];
-                        refreshARGuardState(state, config, scanner, now, YES);
+                        refreshARGuardState(state, config, scanner, now, YES, NULL);
+                        checkAndNotify3OrderUnlock(state, config, YES);
                         state.workerHeartbeatEpoch = now;
                         [state saveStateAndNotify:YES];
                         appendDaemonLog(@"[AR GUARD] Phát hiện tự bấm Nhận tay (+1) -> Nhận %ld / Hủy %ld (%.1f%%)",
+                                        (long)state.statAcceptedCount,
+                                        (long)state.statRejectedCount,
+                                        state.arEffectivePct >= 0.0 ? state.arEffectivePct : 100.0);
+                        notify_post(kNotifyStatsUpdated);
+                    } else if (!wasInActiveTripBefore &&
+                               seenLobbyOnlineBeforeTrip &&
+                               lastLobbyOnlineEpoch > 0.0 &&
+                               (now - lastLobbyOnlineEpoch) <= 35.0 &&
+                               (now - lastAutoAcceptEpoch) > 25.0) {
+                        seenLobbyOnlineBeforeTrip = NO;
+                        lastLobbyOnlineEpoch = 0.0;
+                        lastSeenUnactedPopupEpoch = 0.0;
+                        state.statAcceptedCount += 1;
+                        [recentRejectEpochs removeAllObjects];
+                        refreshARGuardState(state, config, scanner, now, YES, NULL);
+                        checkAndNotify3OrderUnlock(state, config, YES);
+                        state.workerHeartbeatEpoch = now;
+                        [state saveStateAndNotify:YES];
+                        appendDaemonLog(@"[AR GUARD] Đếm đơn Xanh SM Tự Động Nhận (+1) -> Nhận %ld / Hủy %ld (%.1f%%)",
                                         (long)state.statAcceptedCount,
                                         (long)state.statRejectedCount,
                                         state.arEffectivePct >= 0.0 ? state.arEffectivePct : 100.0);
@@ -2072,6 +2173,14 @@ static int runWorkerMain(void) {
                         if (![lastSkippedPopupSignature isEqualToString:sig]) {
                             lastSkippedPopupSignature = sig;
                             appendDaemonLog(@"%@", sig);
+                            if (ana.isAR50CliffHold) {
+                                if (config.hapticEnabled) triggerHapticFeedback(NO);
+                                if (!isDeviceScreenLocked() && config.masterEnabled && config.statusPillHUDEnabled) {
+                                    [[StealthStatusPillHUD sharedHUD] showActionToastWithSummary:@"VÁCH 50% • TỰ CHỌN!"
+                                                                                        isAccept:NO
+                                                                                     durationSec:3.0];
+                                }
+                            }
                             notify_post(kNotifyStatsUpdated);
                         }
                         usleep(550000);
@@ -2344,6 +2453,8 @@ static int runWorkerMain(void) {
                                 if (isAccept) {
                                     if (confirmedGone) {
                                         inActiveTripSession = YES;
+                                        seenLobbyOnlineBeforeTrip = NO;
+                                        lastLobbyOnlineEpoch = 0.0;
                                         consecutiveOfflineInterrupts = 0;
                                         lastAutoAcceptEpoch = doneNow;
                                         lastSeenUnactedPopupEpoch = 0.0;
@@ -2358,7 +2469,7 @@ static int runWorkerMain(void) {
                                         [recentRejectEpochs removeObjectAtIndex:0];
                                     }
                                 }
-                                refreshARGuardState(state, config, scanner, doneNow, YES);
+                                refreshARGuardState(state, config, scanner, doneNow, YES, NULL);
                                 state.workerHeartbeatEpoch = doneNow;
                                 [state saveStateAndNotify:YES];
 
@@ -2379,6 +2490,9 @@ static int runWorkerMain(void) {
                                                                    pauseRemainingSec:0
                                                                    orderPopupVisible:NO
                                                                              enabled:(config.masterEnabled && config.statusPillHUDEnabled)];
+                                    if (isAccept && confirmedGone && checkAndNotify3OrderUnlock(state, config, inActiveTripSession)) {
+                                        [state saveStateAndNotify:NO];
+                                    }
                                 }
                                 notify_post(kNotifyStatsUpdated);
                             }
@@ -2426,12 +2540,13 @@ static int runWorkerMain(void) {
                         }
 
                         // CASE 3B: Anti-Streak Auto-Offline (cắt chuỗi xả đơn rác cho CẢ Bike / Express Long Châu / Food khi tắt pauseFood)
-                        // Kích hoạt khi bấm [X] >= 2 đơn liên tiếp trong 3 phút HOẶC vừa bấm [X] lúc AR sát ngưỡng an toàn (<= arEnterPct + 3%)!
+                        // Kích hoạt khi bấm [X] >= 2 đơn liên tiếp trong 3 phút HOẶC vừa bấm [X] lúc AR sát ngưỡng an toàn (<= arEnterPct + 3%) HOẶC quỹ hủy chỉ còn <= 1 đơn!
                         BOOL nearARFloor = (state.arEffectivePct >= 0.0 && state.arEffectivePct <= (double)(config.arEnterPct + 3));
+                        BOOL lowRejectBudget = (config.arHardFloor50Protect && (state.statAcceptedCount - state.statRejectedCount) <= 1);
                         if (!isAccept &&
                             config.arGuardEnabled &&
                             config.arAntiStreakOfflineEnabled &&
-                            (recentRejectEpochs.count >= 2 || nearARFloor)) {
+                            (recentRejectEpochs.count >= 2 || nearARFloor || lowRejectBudget)) {
                             NSInteger streakSec = MAX(20, config.arAntiStreakPauseSec);
                             appendDaemonLog(@"[CẮT CHUỖI X] Đã hủy %lu đơn/3p (AR=%.1f%%) -> Tắt nhận chuyến nghỉ %lds tránh tụt dưới 50%%!",
                                             (unsigned long)recentRejectEpochs.count,

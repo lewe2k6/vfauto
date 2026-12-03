@@ -58,9 +58,9 @@ jobs:
       - name: Publish Direct Download Release for Safari iPhone
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v5.6.1-ts
-          name: "Pin & Nhiệt Độ v5.6.1 (Từ Chối Express Giao Gần Hơn Nhận + GSM 3.20 + AR Guard) + CoolDash6 v1.0"
-          body: "Bao gồm: (1) PinNhietDo_TS.tipa / .ipa v5.6.1 (Thêm lọc Express: tự từ chối [X] khi khoảng cách giao hàng ngắn hơn khoảng cách đi đón/nhận hàng — đọc chuẩn trip_data.estimate_distance_arrival & pickup_distance vs distance/group_distance + fallback OCR cả km & m, kèm mức miễn trừ đơn to >=50k, tùy chọn áp dụng đơn ghép 2H & tự nới khi AR Guard cứu tỉ lệ); (2) BanMap_TS.tipa / .ipa v1.0; (3) CoolDash6.ipa v1.0."
+          tag_name: v5.6.2-ts
+          name: "Pin & Nhiệt Độ v5.6.2 (Auto Reset 00:00 Giờ VN + Khóa Vách Đá 50% + Đếm 3 Đơn Mở Tự Nhận) + CoolDash6 v1.0"
+          body: "Bao gồm: (1) PinNhietDo_TS.tipa / .ipa v5.6.2 (Fix chuẩn reset 00:00 giờ VN về 0/0 độc lập AR Guard & hoạt động cả khi khóa màn/tắt Master + tự đếm 3 đơn Xanh SM Tự Động Nhận đầu ngày báo mở khóa tắt Auto + Khóa Vách Đá 50% không bao giờ tự bấm [X] kéo AR < 50% làm khóa Tự động nhận); (2) BanMap_TS.tipa / .ipa v1.0; (3) CoolDash6.ipa v1.0."
           prerelease: false
           files: |
             build/PinNhietDo_TS.tipa

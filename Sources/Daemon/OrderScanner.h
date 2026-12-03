@@ -38,6 +38,7 @@ typedef NS_ENUM(NSInteger, OrderActionType) {
 @property (nonatomic, assign) BOOL priceVerifiedByPayload; // YES when fare came directly from GSM JSON payload
 @property (nonatomic, copy)   NSString *sniffedOrderId;    // 26-char ULID from GSMOrderPayloadSniffer (if matched)
 @property (nonatomic, assign) BOOL isARRecoveryOverride;   // YES when AR Guard relaxed a soft filter to accept & recover AR > 50%
+@property (nonatomic, assign) BOOL isAR50CliffHold;        // YES when Tier 1 Hard Reject held back (no [X]) to avoid dropping AR < 50%
 
 // 2. Lobby & Payment States
 @property (nonatomic, assign) BOOL isLobbyOnline;          // 'Đang trực tuyến'
@@ -76,7 +77,17 @@ typedef NS_ENUM(NSInteger, OrderActionType) {
                       outEffectivePct:(double *)outEffectivePct
                               outTier:(ARRecoveryTier *)outTier;
 
++ (BOOL)wouldRejectBreach50FloorWithAccepted:(NSInteger)accepted
+                                    rejected:(NSInteger)rejected
+                                      config:(FilterConfig *)config
+                                   outNextAR:(double *)outNextAR;
+
 - (void)setActiveARRecoveryTier:(ARRecoveryTier)tier effectiveARPct:(double)effectivePct;
+- (void)setActiveARRecoveryTier:(ARRecoveryTier)tier
+                 effectiveARPct:(double)effectivePct
+                       accepted:(NSInteger)accepted
+                       rejected:(NSInteger)rejected;
+- (void)disarmLiveARCounters;
 - (ARRecoveryTier)activeARRecoveryTier;
 - (double)activeAREffectivePct;
 
@@ -90,10 +101,22 @@ typedef NS_ENUM(NSInteger, OrderActionType) {
                                                  config:(FilterConfig *)config
                                               outReason:(NSString * __strong *)outReason;
 
+- (OrderActionType)evaluateNonFoodActionForSniffedOrder:(GSMSniffedOrder *)sniffed
+                                                 config:(FilterConfig *)config
+                                              outReason:(NSString * __strong *)outReason
+                                outIsARRecoveryOverride:(BOOL *)outAROverride
+                                    outIsAR50CliffHold:(BOOL *)outCliffHold;
+
 - (OrderActionType)evaluateGreenFoodSniffedOrder:(GSMSniffedOrder *)sniffed
                                           config:(FilterConfig *)config
                                        outReason:(NSString * __strong *)outReason
                          outIsARRecoveryOverride:(BOOL *)outAROverride;
+
+- (OrderActionType)evaluateGreenFoodSniffedOrder:(GSMSniffedOrder *)sniffed
+                                          config:(FilterConfig *)config
+                                       outReason:(NSString * __strong *)outReason
+                         outIsARRecoveryOverride:(BOOL *)outAROverride
+                             outIsAR50CliffHold:(BOOL *)outCliffHold;
 
 // Exposed for native verification suite (Express 2H / SameDay vs Green Food header & 3.20 incentive fare guards)
 - (BOOL)headerNormMatchesFood:(NSString *)hNorm;

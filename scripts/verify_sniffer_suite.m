@@ -35,6 +35,7 @@
         _arRecoveryMaxBikeKm        = 6.0;
         _arAntiStreakOfflineEnabled = YES;
         _arAntiStreakPauseSec       = 90;
+        _arHardFloor50Protect       = YES;
         _arAutoResetDaily           = YES;
     }
     return self;
@@ -43,6 +44,23 @@
     return [[FilterConfig alloc] init];
 }
 - (void)saveToDiskAndNotify:(BOOL)sendNotify {}
+@end
+
+@implementation RuntimeDaemonState
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _arEffectivePct    = -1.0;
+        _arServerPct       = -1.0;
+        _arServerRank      = @"";
+        _arTrackingDateYMD = @"";
+    }
+    return self;
+}
++ (instancetype)loadState {
+    return [[RuntimeDaemonState alloc] init];
+}
+- (void)saveStateAndNotify:(BOOL)sendNotify {}
 @end
 
 static int gFailures = 0;
@@ -420,10 +438,10 @@ int main(int argc, const char *argv[]) {
                     elapsedOfflineMs);
 
         // ---------------------------------------------------------------------
-        // TEST 11: v5.6.1 Regression Guards — Food Pause 'NGHỈ 120s' & Active Trip 'TRONG CUỐC' Pill Rendering
+        // TEST 11: v5.6.2 Regression Guards — Food Pause 'NGHỈ 120s' & Active Trip 'TRONG CUỐC' Pill Rendering
         // ---------------------------------------------------------------------
-        ASSERT_TRUE([kCurrentDaemonVersion isEqualToString:@"5.6.1"],
-                    "kCurrentDaemonVersion must be 5.6.1 (got %s)", [kCurrentDaemonVersion UTF8String]);
+        ASSERT_TRUE([kCurrentDaemonVersion isEqualToString:@"5.6.2"],
+                    "kCurrentDaemonVersion must be 5.6.2 (got %s)", [kCurrentDaemonVersion UTF8String]);
         CGImageRef imgPause = [StealthStatusPillHUD createPillBitmapWithText:@"NGHỈ 120s"
                                                                    isCompact:YES
                                                                        bgRed:0.15 bgGreen:0.10 bgBlue:0.03 bgAlpha:0.91
@@ -1474,6 +1492,185 @@ int main(int argc, const char *argv[]) {
                     fabs([scanner extractDistanceKmFromString:@"1 điểm giao • 750 m"] - 0.75) < 0.01 &&
                     [scanner extractDistanceKmFromString:@"Diện tích 50 m2"] == 0.0,
                     "extractDistanceKmFromString must parse km and m accurately and ignore m2");
+
+        // ---------------------------------------------------------------------
+        // TEST 23: v5.6.2 True 00:00 Vietnam (+07:00) Midnight Auto-Reset
+        // Verifies local VN timezone (fixing root daemon UTC drift), independence from arGuardEnabled,
+        // same-day idempotency, legacy empty arTrackingDateYMD fallback, and arAutoResetDaily=NO opt-out.
+        // ---------------------------------------------------------------------
+        NSTimeZone *vnTZ  = [NSTimeZone timeZoneForSecondsFromGMT:(7 * 3600)];
+        NSTimeZone *utcTZ = [NSTimeZone timeZoneForSecondsFromGMT:0];
+        // 2026-12-03 23:59:55 +07:00 == 2026-12-03 16:59:55 UTC
+        // 2026-12-04 00:00:05 +07:00 == 2026-12-03 17:00:05 UTC (UTC still says Dec 03, VN is Dec 04!)
+        NSCalendar *gregCal = [NSCalendar calendarWithIdentifier:NSCalendarIdentifierGregorian];
+        gregCal.timeZone = vnTZ;
+        NSDateComponents *dcBefore = [[NSDateComponents alloc] init];
+        dcBefore.year = 2026; dcBefore.month = 12; dcBefore.day = 3;
+        dcBefore.hour = 23;   dcBefore.minute = 59; dcBefore.second = 55;
+        double tBeforeMid = [[gregCal dateFromComponents:dcBefore] timeIntervalSince1970];
+        double tAfterMid  = tBeforeMid + 10.0; // 2026-12-04 00:00:05 +07:00
+
+        NSString *ymdVNBefore  = LocalCalendarDateYMDForEpoch(tBeforeMid, vnTZ);
+        NSString *ymdVNAfter   = LocalCalendarDateYMDForEpoch(tAfterMid,  vnTZ);
+        NSString *ymdUTCAfter  = LocalCalendarDateYMDForEpoch(tAfterMid,  utcTZ);
+        ASSERT_TRUE([ymdVNBefore isEqualToString:@"2026-12-03"] &&
+                    [ymdVNAfter isEqualToString:@"2026-12-04"] &&
+                    [ymdUTCAfter isEqualToString:@"2026-12-03"],
+                    "VN +07:00 must roll 2026-12-03 -> 2026-12-04 at 00:00 VN while UTC is still 2026-12-03 (got vn=%s/%s utc=%s)",
+                    [ymdVNBefore UTF8String], [ymdVNAfter UTF8String], [ymdUTCAfter UTF8String]);
+
+        // 23A & 23B: Same day stays intact; crossing 00:00 VN resets to 0/0 even with arGuardEnabled=NO!
+        RuntimeDaemonState *stMid = [[RuntimeDaemonState alloc] init];
+        stMid.statAcceptedCount     = 14;
+        stMid.statRejectedCount     = 6;
+        stMid.arRecoveryActive      = YES;
+        stMid.arRecoveryTier        = ARRecoveryTierSoftBike;
+        stMid.arEffectivePct        = 70.0;
+        stMid.arServerPct           = 68.5;
+        stMid.arServerSyncEpoch     = tBeforeMid;
+        stMid.arServerRank          = @"good";
+        stMid.arTrackingDateYMD     = @"2026-12-03";
+        stMid.arUnlockNotifiedToday = YES;
+
+        cfg.arGuardEnabled   = NO;
+        cfg.arAutoResetDaily = YES;
+        NSString *midSum = nil;
+        ASSERT_TRUE(!ApplyDailyMidnightResetToState(stMid, cfg, tBeforeMid, vnTZ, &midSum) &&
+                    stMid.statAcceptedCount == 14 && stMid.statRejectedCount == 6,
+                    "23:59:55 VN same-day must NOT reset counters");
+
+        BOOL didMidReset = ApplyDailyMidnightResetToState(stMid, cfg, tAfterMid, vnTZ, &midSum);
+        ASSERT_TRUE(didMidReset &&
+                    stMid.statAcceptedCount == 0 &&
+                    stMid.statRejectedCount == 0 &&
+                    stMid.arRecoveryActive == NO &&
+                    stMid.arRecoveryTier == ARRecoveryTierNormal &&
+                    stMid.arEffectivePct < 0.0 &&
+                    stMid.arServerPct < 0.0 &&
+                    stMid.arUnlockNotifiedToday == NO &&
+                    [stMid.arTrackingDateYMD isEqualToString:@"2026-12-04"] &&
+                    [midSum containsString:@"2026-12-03"] &&
+                    [midSum containsString:@"14 / Hủy 6"],
+                    "00:00:05 VN MUST reset to 0/0 even when arGuardEnabled=NO and produce prev-day summary (did=%d sum=%s)",
+                    didMidReset, [midSum UTF8String]);
+
+        // 23C: Idempotent 5 seconds later on same new day
+        ASSERT_TRUE(!ApplyDailyMidnightResetToState(stMid, cfg, tAfterMid + 5.0, vnTZ, &midSum),
+                    "Repeated check at 00:00:10 VN must NOT double-reset");
+
+        // 23D: Legacy state with empty arTrackingDateYMD + yesterday workerHeartbeatEpoch resets cleanly
+        RuntimeDaemonState *stLegacy = [[RuntimeDaemonState alloc] init];
+        stLegacy.statAcceptedCount    = 9;
+        stLegacy.statRejectedCount    = 4;
+        stLegacy.arTrackingDateYMD    = @"";
+        stLegacy.workerHeartbeatEpoch = tBeforeMid;
+        BOOL didLegacyReset = ApplyDailyMidnightResetToState(stLegacy, cfg, tAfterMid, vnTZ, &midSum);
+        ASSERT_TRUE(didLegacyReset && stLegacy.statAcceptedCount == 0 && stLegacy.statRejectedCount == 0 &&
+                    [stLegacy.arTrackingDateYMD isEqualToString:@"2026-12-04"],
+                    "Legacy state with empty arTrackingDateYMD and yesterday heartbeat MUST reset at 00:00 VN");
+
+        // 23E: arAutoResetDaily=NO keeps counters intact across midnight
+        RuntimeDaemonState *stOptOut = [[RuntimeDaemonState alloc] init];
+        stOptOut.statAcceptedCount = 12;
+        stOptOut.statRejectedCount = 5;
+        stOptOut.arTrackingDateYMD = @"2026-12-03";
+        cfg.arAutoResetDaily = NO;
+        ASSERT_TRUE(!ApplyDailyMidnightResetToState(stOptOut, cfg, tAfterMid, vnTZ, &midSum) &&
+                    stOptOut.statAcceptedCount == 12 && stOptOut.statRejectedCount == 5,
+                    "When arAutoResetDaily=NO, crossing midnight MUST preserve counters");
+        cfg.arAutoResetDaily = YES;
+        cfg.arGuardEnabled   = YES;
+
+        // ---------------------------------------------------------------------
+        // TEST 24: v5.6.2 50% Cliff Guard (arHardFloor50Protect) — Prevents Xanh SM Auto-Accept Re-Lock
+        // ---------------------------------------------------------------------
+        cfg.arGuardEnabled             = YES;
+        cfg.arHardFloor50Protect       = YES;
+        cfg.autoAcceptBike             = YES;
+        cfg.filterBikeEnabled          = YES;
+        cfg.rejectAllBike              = NO;
+        cfg.minBikePriceVND            = 50000;
+        cfg.arRecoveryMaxBikeKm        = 6.0;
+        cfg.rejectAllFood              = YES;
+        cfg.expressBlockLongChau       = YES;
+        cfg.expressRejectCloserDropoff = YES;
+        cfg.expressCloserExemptFareVND = 50000;
+        cfg.foodBlockMallAndBasement   = YES;
+        cfg.foodBlockCrowdedChains     = YES;
+
+        // 24A: Exact boundary math for nextAR = acc / (acc + rej + 1) < 50%
+        double nxtAR = 0.0;
+        ASSERT_TRUE([OrderScanner wouldRejectBreach50FloorWithAccepted:0  rejected:0  config:cfg outNextAR:&nxtAR] == YES && fabs(nxtAR - 0.0) < 0.1,
+                    "0/0 next reject = 0.0%% MUST breach 50%% floor");
+        ASSERT_TRUE([OrderScanner wouldRejectBreach50FloorWithAccepted:1  rejected:0  config:cfg outNextAR:&nxtAR] == NO  && fabs(nxtAR - 50.0) < 0.1,
+                    "1/0 next reject = 50.0%% must NOT breach 50%% floor");
+        ASSERT_TRUE([OrderScanner wouldRejectBreach50FloorWithAccepted:1  rejected:1  config:cfg outNextAR:&nxtAR] == YES && fabs(nxtAR - 33.33) < 0.1,
+                    "1/1 next reject = 33.3%% MUST breach 50%% floor");
+        ASSERT_TRUE([OrderScanner wouldRejectBreach50FloorWithAccepted:3  rejected:2  config:cfg outNextAR:&nxtAR] == NO  && fabs(nxtAR - 50.0) < 0.1,
+                    "3/2 next reject = 50.0%% must NOT breach 50%% floor");
+        ASSERT_TRUE([OrderScanner wouldRejectBreach50FloorWithAccepted:3  rejected:3  config:cfg outNextAR:&nxtAR] == YES && fabs(nxtAR - 42.86) < 0.1,
+                    "3/3 next reject = 42.9%% MUST breach 50%% floor");
+        ASSERT_TRUE([OrderScanner wouldRejectBreach50FloorWithAccepted:10 rejected:9  config:cfg outNextAR:&nxtAR] == NO  && fabs(nxtAR - 50.0) < 0.1,
+                    "10/9 next reject = 50.0%% must NOT breach 50%% floor");
+        ASSERT_TRUE([OrderScanner wouldRejectBreach50FloorWithAccepted:10 rejected:10 config:cfg outNextAR:&nxtAR] == YES && fabs(nxtAR - 47.62) < 0.1,
+                    "10/10 next reject = 47.6%% MUST breach 50%% floor");
+        cfg.arHardFloor50Protect = NO;
+        ASSERT_TRUE([OrderScanner wouldRejectBreach50FloorWithAccepted:10 rejected:10 config:cfg outNextAR:&nxtAR] == NO,
+                    "Disabled arHardFloor50Protect must return NO even at 10/10");
+        cfg.arHardFloor50Protect = YES;
+
+        // 24B: Armed at 10/10 (50.0% cliff edge):
+        // - Tier 1 Hard Rejects (Vincom TTTM, Phê La, Express Long Châu) -> HOLD (OrderActionSkipDisabled + cliffHold=YES)
+        // - Tier 2 Soft Rejects (Bike 24k, far Bike 34k 12.5km, Express closer-dropoff 18k, Clean Food 15k) -> ACCEPT (arOv=YES, cliffHold=NO)
+        [scanner setActiveARRecoveryTier:ARRecoveryTierSoftAllClean effectiveARPct:50.0 accepted:10 rejected:10];
+        NSString *r24 = nil;
+        BOOL ov24 = NO, hold24 = NO;
+
+        ASSERT_TRUE([scanner evaluateGreenFoodSniffedOrder:mallOrd config:cfg outReason:&r24 outIsARRecoveryOverride:&ov24 outIsAR50CliffHold:&hold24] == OrderActionSkipDisabled &&
+                    hold24 == YES && ov24 == NO,
+                    "At 10/10 cliff, TTTM Mall MUST HOLD without tapping [X] (hold=%d reason=%s)", hold24, [r24 UTF8String]);
+        ASSERT_TRUE([scanner evaluateGreenFoodSniffedOrder:chainFoodOrd config:cfg outReason:&r24 outIsARRecoveryOverride:&ov24 outIsAR50CliffHold:&hold24] == OrderActionSkipDisabled &&
+                    hold24 == YES && ov24 == NO,
+                    "At 10/10 cliff, Crowded Chain (Phê La) MUST HOLD without tapping [X] (hold=%d reason=%s)", hold24, [r24 UTF8String]);
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:exp1hLCOrd config:cfg outReason:&r24 outIsARRecoveryOverride:&ov24 outIsAR50CliffHold:&hold24] == OrderActionSkipDisabled &&
+                    hold24 == YES && ov24 == NO,
+                    "At 10/10 cliff, Express Long Chau MUST HOLD without tapping [X] (hold=%d reason=%s)", hold24, [r24 UTF8String]);
+
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:bikeSmallOrd config:cfg outReason:&r24 outIsARRecoveryOverride:&ov24 outIsAR50CliffHold:&hold24] == OrderActionTapAccept &&
+                    ov24 == YES && hold24 == NO,
+                    "At 10/10 cliff, soft-rejected Bike 24k MUST relax to ACCEPT (ov=%d hold=%d reason=%s)", ov24, hold24, [r24 UTF8String]);
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:bikeFarCheapOrd config:cfg outReason:&r24 outIsARRecoveryOverride:&ov24 outIsAR50CliffHold:&hold24] == OrderActionTapAccept &&
+                    ov24 == YES && hold24 == NO,
+                    "At 10/10 cliff, even far Bike 12.5km MUST relax to ACCEPT to keep AR >= 50%%");
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:expCloserOrd config:cfg outReason:&r24 outIsARRecoveryOverride:&ov24 outIsAR50CliffHold:&hold24] == OrderActionTapAccept &&
+                    ov24 == YES && hold24 == NO,
+                    "At 10/10 cliff, Express closer-dropoff Soft Reject MUST relax to ACCEPT");
+        ASSERT_TRUE([scanner evaluateGreenFoodSniffedOrder:lowShortOrd config:cfg outReason:&r24 outIsARRecoveryOverride:&ov24 outIsAR50CliffHold:&hold24] == OrderActionTapAccept &&
+                    ov24 == YES && hold24 == NO,
+                    "At 10/10 cliff, clean Food 15k (even with rejectAllFood=YES) MUST relax to ACCEPT");
+
+        // 24C: Armed at 0/0 fresh day (Normal tier): cliff guard STILL protects first order from opening day at 0/1 (0%)!
+        [scanner setActiveARRecoveryTier:ARRecoveryTierNormal effectiveARPct:-1.0 accepted:0 rejected:0];
+        ASSERT_TRUE([scanner evaluateGreenFoodSniffedOrder:mallOrd config:cfg outReason:&r24 outIsARRecoveryOverride:&ov24 outIsAR50CliffHold:&hold24] == OrderActionSkipDisabled &&
+                    hold24 == YES,
+                    "At 0/0 fresh day, TTTM Mall MUST HOLD so bot does not start day at 0/1 (0%%)");
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:bikeSmallOrd config:cfg outReason:&r24 outIsARRecoveryOverride:&ov24 outIsAR50CliffHold:&hold24] == OrderActionTapAccept &&
+                    ov24 == YES,
+                    "At 0/0 fresh day, Bike 24k MUST relax to ACCEPT so day starts at 1/0 (100%%)");
+
+        // 24D: Armed at safe 10/8 (55.6% Normal, next reject = 52.6% >= 50%): normal [X] resumes 100%!
+        [scanner setActiveARRecoveryTier:ARRecoveryTierNormal effectiveARPct:55.6 accepted:10 rejected:8];
+        ASSERT_TRUE([scanner evaluateGreenFoodSniffedOrder:mallOrd config:cfg outReason:&r24 outIsARRecoveryOverride:&ov24 outIsAR50CliffHold:&hold24] == OrderActionTapRejectX &&
+                    hold24 == NO,
+                    "At safe 10/8 (next=52.6%%), TTTM Mall MUST reject [X] normally");
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:exp1hLCOrd config:cfg outReason:&r24 outIsARRecoveryOverride:&ov24 outIsAR50CliffHold:&hold24] == OrderActionTapRejectX &&
+                    hold24 == NO,
+                    "At safe 10/8 (next=52.6%%), Express Long Chau MUST reject [X] normally");
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:expCloserOrd config:cfg outReason:&r24 outIsARRecoveryOverride:&ov24 outIsAR50CliffHold:&hold24] == OrderActionTapRejectX &&
+                    hold24 == NO,
+                    "At safe 10/8 (next=52.6%%), Express closer-dropoff MUST reject [X] normally");
+
+        [scanner disarmLiveARCounters];
 
         printf("==> Verification Suite Complete: %d passed, %d failed.\n", gPasses, gFailures);
         return (gFailures == 0) ? 0 : 1;

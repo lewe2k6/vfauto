@@ -16,6 +16,7 @@
     UILabel *_lastMapRelayLabel;
     UIButton *_skipPauseBtn;
     UILabel *_statsLabel;
+    UISwitch *_swARAutoResetDaily;
 
     // Card 1: Core Switches & Green Food Min Price
     UISwitch *_swMaster;
@@ -57,7 +58,7 @@
     UISwitch *_swARAntiStreak;
     UILabel  *_lblARAntiStreakSec;   UISlider *_slARAntiStreakSec;
     UIView   *_arAntiStreakSliderWrap;
-    UISwitch *_swARAutoResetDaily;
+    UISwitch *_swARHardFloor50;
 
     // Card 2: 2-Min Pause & Kill/Relaunch Driver App
     UISwitch *_swPauseFood;
@@ -525,6 +526,11 @@
     [statRow addArrangedSubview:resetStatBtn];
     [statBody addArrangedSubview:statRow];
 
+    _swARAutoResetDaily = [self addSwitchRowTo:statBody
+                                         title:@"Tự reset về 0/0 khi qua 00:00 mỗi ngày (giờ VN)"
+                                      subtitle:@"Tự chốt tổng kết ngày cũ & đưa Nhận/Hủy về 0/0 lúc 00:00 giờ Việt Nam (chạy độc lập ngay cả khi tắt AR Guard, khóa màn hay tắt Master)"
+                                        action:@selector(generalControlChanged)];
+
     UIStackView *actionRow = [[UIStackView alloc] init];
     actionRow.axis = UILayoutConstraintAxisHorizontal;
     actionRow.distribution = UIStackViewDistributionFillEqually;
@@ -786,10 +792,10 @@
     _slARAntiStreakSec      = [self addSliderRowTo:arBody min:30.0f max:240.0f outLabel:&_lblARAntiStreakSec action:@selector(sliderChanged)];
     _arAntiStreakSliderWrap = _slARAntiStreakSec.superview;
 
-    _swARAutoResetDaily = [self addSwitchRowTo:arBody
-                                         title:@"Tự reset sổ đếm AR lúc 00:00 mỗi ngày"
-                                      subtitle:@"Tự đưa Nhận/Hủy về 0/0 khi sang ngày mới (bấm 'Khớp AR' ở thẻ trên bất cứ lúc nào để nhập số thật từ Xanh SM)"
-                                        action:@selector(generalControlChanged)];
+    _swARHardFloor50 = [self addSwitchRowTo:arBody
+                                      title:@"Khóa Vách Đá 50% (Chống khóa Tự động nhận)"
+                                   subtitle:@"Không bao giờ tự bấm [X] nếu sẽ tụt AR < 50%: đơn mềm tự nhận giữ tỉ lệ, đơn TTTM/Chuỗi/Long Châu dừng [X] + rung báo bạn tự chọn"
+                                     action:@selector(generalControlChanged)];
 
     // --- CARD 2: 2-MINUTE PAUSE & KILL/RELAUNCH DRIVER APP ---
     UIStackView *sec2 = nil;
@@ -1040,6 +1046,7 @@
     _slARMaxBikeKm.value     = (float)fmin(15.0, fmax(0.0, _cfg.arRecoveryMaxBikeKm));
     _swARAntiStreak.on       = _cfg.arAntiStreakOfflineEnabled;
     _slARAntiStreakSec.value = (float)MIN(240, MAX(30, _cfg.arAntiStreakPauseSec));
+    _swARHardFloor50.on      = _cfg.arHardFloor50Protect;
     _swARAutoResetDaily.on   = _cfg.arAutoResetDaily;
 
     _swPauseFood.on     = _cfg.pauseAfterRejectFood;
@@ -1300,6 +1307,7 @@
     _cfg.foodAcceptLongDistance   = _swAcceptLongDist.isOn;
     _cfg.arGuardEnabled             = _swARGuard.isOn;
     _cfg.arAntiStreakOfflineEnabled = _swARAntiStreak.isOn;
+    _cfg.arHardFloor50Protect       = _swARHardFloor50.isOn;
     _cfg.arAutoResetDaily           = _swARAutoResetDaily.isOn;
     _cfg.hapticEnabled          = _swHaptic.isOn;
     _cfg.dryRunMode             = _swDryRun.isOn;
@@ -1922,12 +1930,14 @@
         NSInteger acc = MAX(0, [ac.textFields[0].text integerValue]);
         NSInteger rej = MAX(0, [ac.textFields[1].text integerValue]);
         RuntimeDaemonState *cur = [RuntimeDaemonState loadState];
-        cur.statAcceptedCount = acc;
-        cur.statRejectedCount = rej;
-        cur.arRecoveryActive  = NO;
-        cur.arServerPct       = -1.0;
-        cur.arServerSyncEpoch = 0.0;
-        cur.arServerRank      = @"";
+        cur.statAcceptedCount     = acc;
+        cur.statRejectedCount     = rej;
+        cur.arRecoveryActive      = NO;
+        cur.arServerPct           = -1.0;
+        cur.arServerSyncEpoch     = 0.0;
+        cur.arServerRank          = @"";
+        cur.arUnlockNotifiedToday = (acc >= 3);
+        cur.arTrackingDateYMD     = LocalCalendarDateYMDForEpoch([[NSDate date] timeIntervalSince1970], nil);
         [cur saveStateAndNotify:NO];
         notify_post(kNotifySyncARStats);
         [self refreshStatusAndLogs];
@@ -1937,14 +1947,16 @@
 
 - (void)resetStatsTapped {
     RuntimeDaemonState *st = [RuntimeDaemonState loadState];
-    st.statAcceptedCount = 0;
-    st.statRejectedCount = 0;
-    st.arRecoveryActive  = NO;
-    st.arRecoveryTier    = ARRecoveryTierNormal;
-    st.arEffectivePct    = -1.0;
-    st.arServerPct       = -1.0;
-    st.arServerSyncEpoch = 0.0;
-    st.arServerRank      = @"";
+    st.statAcceptedCount     = 0;
+    st.statRejectedCount     = 0;
+    st.arRecoveryActive      = NO;
+    st.arRecoveryTier        = ARRecoveryTierNormal;
+    st.arEffectivePct        = -1.0;
+    st.arServerPct           = -1.0;
+    st.arServerSyncEpoch     = 0.0;
+    st.arServerRank          = @"";
+    st.arUnlockNotifiedToday = NO;
+    st.arTrackingDateYMD     = LocalCalendarDateYMDForEpoch([[NSDate date] timeIntervalSince1970], nil);
     [st saveStateAndNotify:NO];
     notify_post(kNotifyResetCounters);
     [self refreshStatusAndLogs];
@@ -1966,6 +1978,17 @@
     pid_t wdPid = getRunningWatchdogPID();
     RuntimeDaemonState *st = [RuntimeDaemonState loadState];
     double now = [[NSDate date] timeIntervalSince1970];
+
+    NSString *midnightResetMsg = nil;
+    if (ApplyDailyMidnightResetToState(st, _cfg, now, nil, &midnightResetMsg)) {
+        if (midnightResetMsg.length > 0) {
+            appendDaemonLog(@"%@", midnightResetMsg);
+        }
+        [st saveStateAndNotify:NO];
+        if (wkPid > 0) {
+            notify_post(kNotifyResetCounters);
+        }
+    }
 
     BOOL heartbeatStale = (st.workerHeartbeatEpoch > 0.0 && fabs(now - st.workerHeartbeatEpoch) > 24.0);
     BOOL versionMismatch = (st.daemonVersion.length > 0 && ![st.daemonVersion isEqualToString:kCurrentDaemonVersion]);
@@ -2071,16 +2094,27 @@
         _statsLabel.textColor = [UIColor colorWithWhite:0.88 alpha:1.0];
     }
     NSString *arPctStr = (dispAR >= 0.0) ? [NSString stringWithFormat:@"%.1f%%", dispAR] : @"--";
+    BOOL on50Cliff = (_cfg.arGuardEnabled && _cfg.arHardFloor50Protect &&
+                      MAX(0, st.statAcceptedCount) < (MAX(0, st.statRejectedCount) + 1));
+    NSString *cliffTag = (on50Cliff && totOrders > 0) ? @" [VÁCH 50%]" : @"";
+    NSString *unlockNote = (st.statAcceptedCount < 3)
+        ? [NSString stringWithFormat:@"\nMở khóa tắt Tự động nhận: %ld/3 đơn%@",
+           (long)MAX(0, st.statAcceptedCount),
+           (st.arTrackingDateYMD.length == 10 ? [NSString stringWithFormat:@" (%@)", st.arTrackingDateYMD] : @"")]
+        : [NSString stringWithFormat:@"\nĐủ 3đ mở tắt Tự động nhận%@",
+           (st.arTrackingDateYMD.length == 10 ? [NSString stringWithFormat:@" (%@)", st.arTrackingDateYMD] : @"")];
     NSString *srvNote = (st.arServerPct >= 0.0)
-        ? [NSString stringWithFormat:@"\nServer GSM 3.20: %.1f%%%@",
+        ? [NSString stringWithFormat:@" • GSM 3.20: %.1f%%%@",
            st.arServerPct,
            st.arServerRank.length > 0 ? [NSString stringWithFormat:@" (%@)", st.arServerRank] : @""]
         : @"";
-    _statsLabel.text = [NSString stringWithFormat:@"Nhận: %ld | Hủy [X]: %ld | AR: %@%@%@",
+    _statsLabel.text = [NSString stringWithFormat:@"Nhận: %ld | Hủy [X]: %ld | AR: %@%@%@%@%@",
                         (long)st.statAcceptedCount,
                         (long)st.statRejectedCount,
                         arPctStr,
                         arBadge,
+                        cliffTag,
+                        unlockNote,
                         srvNote];
 
     struct stat logStat;

@@ -306,6 +306,7 @@ NSString *sanitizeBarkKeyOrURL(NSString *rawInput) {
         _arServerSyncEpoch    = 0.0;
         _arServerRank         = @"";
         _arTrackingDateYMD    = @"";
+        _arUnlockNotifiedToday = NO;
     }
     return self;
 }
@@ -336,6 +337,7 @@ NSString *sanitizeBarkKeyOrURL(NSString *rawInput) {
     if (d[@"arServerSyncEpoch"])    st.arServerSyncEpoch    = [d[@"arServerSyncEpoch"] doubleValue];
     if ([d[@"arServerRank"] isKindOfClass:[NSString class]])       st.arServerRank       = d[@"arServerRank"];
     if ([d[@"arTrackingDateYMD"] isKindOfClass:[NSString class]])  st.arTrackingDateYMD  = d[@"arTrackingDateYMD"];
+    if (d[@"arUnlockNotifiedToday"]) st.arUnlockNotifiedToday = [d[@"arUnlockNotifiedToday"] boolValue];
     return st;
 }
 
@@ -369,9 +371,10 @@ NSString *sanitizeBarkKeyOrURL(NSString *rawInput) {
         @"arRecoveryTier":       @(self.arRecoveryTier),
         @"arEffectivePct":       @(isfinite(self.arEffectivePct) ? self.arEffectivePct : -1.0),
         @"arServerPct":          @(isfinite(self.arServerPct) ? self.arServerPct : -1.0),
-        @"arServerSyncEpoch":    @(self.arServerSyncEpoch),
-        @"arServerRank":         self.arServerRank ?: @"",
-        @"arTrackingDateYMD":    self.arTrackingDateYMD ?: @""
+        @"arServerSyncEpoch":     @(self.arServerSyncEpoch),
+        @"arServerRank":          self.arServerRank ?: @"",
+        @"arTrackingDateYMD":     self.arTrackingDateYMD ?: @"",
+        @"arUnlockNotifiedToday": @(self.arUnlockNotifiedToday)
     };
     writeDictUnprotectedAtomically(d, kRuntimeStatePath);
     if (sendNotify) {
@@ -416,6 +419,7 @@ NSString *sanitizeBarkKeyOrURL(NSString *rawInput) {
         _arRecoveryMaxBikeKm        = 6.0;
         _arAntiStreakOfflineEnabled = YES;
         _arAntiStreakPauseSec       = 90;
+        _arHardFloor50Protect       = YES;
         _arAutoResetDaily           = YES;
         _smartCoolMode              = YES;
         _statusPillHUDEnabled     = YES;
@@ -536,6 +540,7 @@ NSString *sanitizeBarkKeyOrURL(NSString *rawInput) {
     LOAD_FINITE_DBL(@"arRecoveryMaxBikeKm", arRecoveryMaxBikeKm, 6.0);
     if (dict[@"arAntiStreakOfflineEnabled"]) cfg.arAntiStreakOfflineEnabled = [dict[@"arAntiStreakOfflineEnabled"] boolValue];
     if (dict[@"arAntiStreakPauseSec"])       cfg.arAntiStreakPauseSec       = [dict[@"arAntiStreakPauseSec"] integerValue];
+    if (dict[@"arHardFloor50Protect"])       cfg.arHardFloor50Protect       = [dict[@"arHardFloor50Protect"] boolValue];
     if (dict[@"arAutoResetDaily"])           cfg.arAutoResetDaily           = [dict[@"arAutoResetDaily"] boolValue];
     if (dict[@"smartCoolMode"])              cfg.smartCoolMode              = [dict[@"smartCoolMode"] boolValue];
     if (dict[@"statusPillHUDEnabled"])   cfg.statusPillHUDEnabled   = [dict[@"statusPillHUDEnabled"] boolValue];
@@ -681,6 +686,7 @@ NSString *sanitizeBarkKeyOrURL(NSString *rawInput) {
         @"arRecoveryMaxBikeKm":        @(self.arRecoveryMaxBikeKm),
         @"arAntiStreakOfflineEnabled": @(self.arAntiStreakOfflineEnabled),
         @"arAntiStreakPauseSec":       @(self.arAntiStreakPauseSec),
+        @"arHardFloor50Protect":       @(self.arHardFloor50Protect),
         @"arAutoResetDaily":           @(self.arAutoResetDaily),
         @"smartCoolMode":              @(self.smartCoolMode),
         @"statusPillHUDEnabled":     @(self.statusPillHUDEnabled),

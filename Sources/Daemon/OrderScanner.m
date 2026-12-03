@@ -42,6 +42,7 @@
 @property (nonatomic, copy)   NSString *orderFingerprint;
 @property (nonatomic, copy)   NSString *configSignature;
 @property (nonatomic, assign) BOOL isARRecoveryOverride;
+@property (nonatomic, assign) BOOL isAR50CliffHold;
 @end
 
 @implementation PreEvaluatedOrderEntry
@@ -63,6 +64,9 @@
     NSArray<NSString *> *_cachedExpressNoteKwDisplays;
     ARRecoveryTier _activeARTier;
     double _activeARPct;
+    BOOL _liveCountersArmed;
+    NSInteger _liveAcceptedCount;
+    NSInteger _liveRejectedCount;
 }
 
 + (instancetype)sharedScanner {
@@ -86,6 +90,9 @@
         _preEvalLRU   = [[NSMutableArray alloc] initWithCapacity:16];
         _activeARTier = ARRecoveryTierNormal;
         _activeARPct  = -1.0;
+        _liveCountersArmed = NO;
+        _liveAcceptedCount = 0;
+        _liveRejectedCount = 0;
         _thousandsFareRegex = [NSRegularExpression regularExpressionWithPattern:@"(?:^|[^0-9])([1-9][0-9]{0,2})[., ]([0-9]{3})"
                                                                         options:0
                                                                           error:nil];
@@ -529,6 +536,22 @@
     return recoveryActive;
 }
 
++ (BOOL)wouldRejectBreach50FloorWithAccepted:(NSInteger)accepted
+                                    rejected:(NSInteger)rejected
+                                      config:(FilterConfig *)config
+                                   outNextAR:(double *)outNextAR {
+    NSInteger acc = MAX(0, accepted);
+    NSInteger rej = MAX(0, rejected);
+    NSInteger nextTotal = acc + rej + 1;
+    double nextAR = 100.0 * (double)acc / (double)nextTotal;
+    if (outNextAR) *outNextAR = nextAR;
+    if (!config || !config.arGuardEnabled || !config.arHardFloor50Protect) {
+        return NO;
+    }
+    // Exact integer check for acc / (acc + rej + 1) < 0.50 <=> acc < rej + 1
+    return (acc < (rej + 1));
+}
+
 - (void)setActiveARRecoveryTier:(ARRecoveryTier)tier effectiveARPct:(double)effectivePct {
     [_preEvalLock lock];
     if (_activeARTier != tier) {
@@ -538,6 +561,52 @@
     }
     _activeARPct = effectivePct;
     [_preEvalLock unlock];
+}
+
+- (void)setActiveARRecoveryTier:(ARRecoveryTier)tier
+                 effectiveARPct:(double)effectivePct
+                       accepted:(NSInteger)accepted
+                       rejected:(NSInteger)rejected {
+    NSInteger safeAcc = MAX(0, accepted);
+    NSInteger safeRej = MAX(0, rejected);
+    [_preEvalLock lock];
+    BOOL oldCliff = (_liveCountersArmed && _liveAcceptedCount < (_liveRejectedCount + 1));
+    BOOL newCliff = (safeAcc < (safeRej + 1));
+    if (_activeARTier != tier || oldCliff != newCliff) {
+        [_preEvalCache removeAllObjects];
+        [_preEvalLRU removeAllObjects];
+    }
+    _activeARTier      = tier;
+    _activeARPct       = effectivePct;
+    _liveCountersArmed = YES;
+    _liveAcceptedCount = safeAcc;
+    _liveRejectedCount = safeRej;
+    [_preEvalLock unlock];
+}
+
+- (void)disarmLiveARCounters {
+    [_preEvalLock lock];
+    if (_liveCountersArmed) {
+        _liveCountersArmed = NO;
+        _liveAcceptedCount = 0;
+        _liveRejectedCount = 0;
+        [_preEvalCache removeAllObjects];
+        [_preEvalLRU removeAllObjects];
+    }
+    [_preEvalLock unlock];
+}
+
+- (BOOL)activeWouldRejectBreach50FloorWithConfig:(FilterConfig *)config outNextAR:(double *)outNextAR {
+    [_preEvalLock lock];
+    BOOL armed    = _liveCountersArmed;
+    NSInteger acc = _liveAcceptedCount;
+    NSInteger rej = _liveRejectedCount;
+    [_preEvalLock unlock];
+    if (!armed) {
+        if (outNextAR) *outNextAR = 100.0;
+        return NO;
+    }
+    return [OrderScanner wouldRejectBreach50FloorWithAccepted:acc rejected:rej config:config outNextAR:outNextAR];
 }
 
 - (ARRecoveryTier)activeARRecoveryTier {
@@ -557,7 +626,8 @@
 - (NSString *)configSignatureForConfig:(FilterConfig *)config {
     if (!config) return @"nil";
     ARRecoveryTier curTier = [self activeARRecoveryTier];
-    return [NSString stringWithFormat:@"%d|%d|%d|%ld|%d|%lu|%d|%ld|%d|%d|%ld|%d|%d|%ld|%d|%.2f|%lu|%lu|%d|%ld|%.1f",
+    BOOL cliffActive = [self activeWouldRejectBreach50FloorWithConfig:config outNextAR:NULL];
+    return [NSString stringWithFormat:@"%d|%d|%d|%ld|%d|%lu|%d|%ld|%d|%d|%ld|%d|%d|%ld|%d|%.2f|%lu|%lu|%d|%ld|%.1f|%d|%d",
             config.autoAcceptBike ? 1 : 0,
             config.filterBikeEnabled ? 1 : 0,
             config.rejectAllBike ? 1 : 0,
@@ -578,7 +648,9 @@
             (unsigned long)(config.foodChainKeywords.hash),
             config.arGuardEnabled ? 1 : 0,
             (long)curTier,
-            config.arRecoveryMaxBikeKm];
+            config.arRecoveryMaxBikeKm,
+            config.arHardFloor50Protect ? 1 : 0,
+            cliffActive ? 1 : 0];
 }
 
 - (NSString *)matchedBlockedExpressNoteInSniffedOrder:(GSMSniffedOrder *)sniffed
@@ -673,11 +745,17 @@ static inline NSString *arBadgeTag(ARRecoveryTier tier, double effPct) {
         : [NSString stringWithFormat:@"[CỨU AR %@]", pctStr];
 }
 
+static inline NSString *arCliffBadgeTag(double nextAR) {
+    return [NSString stringWithFormat:@"[GIỮ SÀN 50%%→%.1f%%]", nextAR];
+}
+
 - (OrderActionType)evaluateNonFoodActionForSniffedOrder:(GSMSniffedOrder *)sniffed
                                                  config:(FilterConfig *)config
                                               outReason:(NSString * __strong *)outReason
-                                outIsARRecoveryOverride:(BOOL *)outAROverride {
+                                outIsARRecoveryOverride:(BOOL *)outAROverride
+                                    outIsAR50CliffHold:(BOOL *)outCliffHold {
     if (outAROverride) *outAROverride = NO;
+    if (outCliffHold)  *outCliffHold  = NO;
     if (!sniffed || !config || sniffed.isGreenFood) {
         if (outReason) *outReason = @"";
         return OrderActionNone;
@@ -689,10 +767,22 @@ static inline NSString *arBadgeTag(ARRecoveryTier tier, double effPct) {
         ? sniffed.serviceDisplayName
         : (sniffed.isPassengerBike ? @"Green Bike" : @"Green Express");
 
-    // 1. Express Blocked Note check (Long Châu — Tier 1 HARD REJECT, NEVER overridden by AR Recovery!)
+    double nextARIfReject = 100.0;
+    BOOL cliffBreach = [self activeWouldRejectBreach50FloorWithConfig:config outNextAR:&nextARIfReject];
+
+    // 1. Express Blocked Note check (Long Châu — Tier 1 HARD REJECT)
+    // On 50% Cliff Breach: NEVER auto-tap [X] (would lock Auto-Accept!) -> HOLD & alert driver to decide manually!
     if (!sniffed.isPassengerBike) {
         NSString *blockedNoteKw = [self matchedBlockedExpressNoteInSniffedOrder:sniffed config:config];
         if (blockedNoteKw.length > 0) {
+            if (cliffBreach) {
+                if (outCliffHold) *outCliffHold = YES;
+                if (outReason) {
+                    *outReason = [NSString stringWithFormat:@"[VÁCH 50%%] %@ (Ghi chú cấm: '%@' • Bấm [X] tụt %.1f%% < 50%% bị khóa Auto!) -> DỪNG [X] TỰ CHỌN!",
+                                  svcLabel, blockedNoteKw, nextARIfReject];
+                }
+                return OrderActionSkipDisabled;
+            }
             if (outReason) {
                 *outReason = (fare > 0)
                     ? [NSString stringWithFormat:@"%@ (%ldđ%@ - Ghi chú cấm: '%@') -> BẤM [X]", svcLabel, (long)fare, discNote, blockedNoteKw]
@@ -710,18 +800,19 @@ static inline NSString *arBadgeTag(ARRecoveryTier tier, double effPct) {
             if (groupAllowed && !fareExempt && pKm > 0.05 && dKm > 0.05 && (dKm + 0.001) < pKm) {
                 ARRecoveryTier arTier = config.arGuardEnabled ? [self activeARRecoveryTier] : ARRecoveryTierNormal;
                 double arPct          = [self activeAREffectivePct];
-                if (arTier != ARRecoveryTierNormal) {
+                if (arTier != ARRecoveryTierNormal || cliffBreach) {
+                    NSString *badge = cliffBreach ? arCliffBadgeTag(nextARIfReject) : arBadgeTag(arTier, arPct);
                     if (!config.autoAcceptBike) {
-                        if (outReason) *outReason = [NSString stringWithFormat:@"%@ %@ (Tự nhận đang TẮT)", arBadgeTag(arTier, arPct), svcLabel];
+                        if (outReason) *outReason = [NSString stringWithFormat:@"%@ %@ (Tự nhận đang TẮT)", badge, svcLabel];
                         return OrderActionSkipDisabled;
                     }
                     if (outAROverride) *outAROverride = YES;
                     if (outReason) {
                         *outReason = (fare > 0)
                             ? [NSString stringWithFormat:@"%@ %@ (%ldđ%@ • Giao %.1fkm < Nhận %.1fkm) -> NHẬN KÉO TỈ LỆ",
-                               arBadgeTag(arTier, arPct), svcLabel, (long)fare, discNote, dKm, pKm]
+                               badge, svcLabel, (long)fare, discNote, dKm, pKm]
                             : [NSString stringWithFormat:@"%@ %@ (Giao %.1fkm < Nhận %.1fkm) -> NHẬN KÉO TỈ LỆ",
-                               arBadgeTag(arTier, arPct), svcLabel, dKm, pKm];
+                               badge, svcLabel, dKm, pKm];
                     }
                     return OrderActionTapAccept;
                 }
@@ -744,17 +835,19 @@ static inline NSString *arBadgeTag(ARRecoveryTier tier, double effPct) {
 
         // Would this Bike order normally be soft-rejected?
         BOOL wouldSoftReject = config.rejectAllBike || (fare > 0 && fare < config.minBikePriceVND);
-        if (arTier != ARRecoveryTierNormal) {
+        if (arTier != ARRecoveryTierNormal || cliffBreach) {
             BOOL kmAllowsRecovery = YES;
-            if (arTier == ARRecoveryTierSoftBike &&
+            if (!cliffBreach &&
+                arTier == ARRecoveryTierSoftBike &&
                 config.arRecoveryMaxBikeKm > 0.5 &&
                 sniffed.serverDistanceKm > 0.1 &&
                 sniffed.serverDistanceKm > config.arRecoveryMaxBikeKm) {
                 kmAllowsRecovery = NO;
             }
             if (kmAllowsRecovery) {
+                NSString *badge = cliffBreach ? arCliffBadgeTag(nextARIfReject) : arBadgeTag(arTier, arPct);
                 if (!config.autoAcceptBike) {
-                    if (outReason) *outReason = [NSString stringWithFormat:@"%@ %@ (Tự nhận đang TẮT)", arBadgeTag(arTier, arPct), svcLabel];
+                    if (outReason) *outReason = [NSString stringWithFormat:@"%@ %@ (Tự nhận đang TẮT)", badge, svcLabel];
                     return OrderActionSkipDisabled;
                 }
                 if (wouldSoftReject || fare <= 0) {
@@ -765,9 +858,9 @@ static inline NSString *arBadgeTag(ARRecoveryTier tier, double effPct) {
                             : @"";
                         *outReason = (fare > 0)
                             ? [NSString stringWithFormat:@"%@ %@ (%ldđ%@%@) -> NHẬN KÉO TỈ LỆ",
-                               arBadgeTag(arTier, arPct), svcLabel, (long)fare, discNote, kmNote]
+                               badge, svcLabel, (long)fare, discNote, kmNote]
                             : [NSString stringWithFormat:@"%@ %@%@ -> NHẬN KÉO TỈ LỆ",
-                               arBadgeTag(arTier, arPct), svcLabel, kmNote];
+                               badge, svcLabel, kmNote];
                     }
                     return OrderActionTapAccept;
                 }
@@ -826,14 +919,31 @@ static inline NSString *arBadgeTag(ARRecoveryTier tier, double effPct) {
 - (OrderActionType)evaluateNonFoodActionForSniffedOrder:(GSMSniffedOrder *)sniffed
                                                  config:(FilterConfig *)config
                                               outReason:(NSString * __strong *)outReason {
-    return [self evaluateNonFoodActionForSniffedOrder:sniffed config:config outReason:outReason outIsARRecoveryOverride:NULL];
+    return [self evaluateNonFoodActionForSniffedOrder:sniffed
+                                               config:config
+                                            outReason:outReason
+                              outIsARRecoveryOverride:NULL
+                                  outIsAR50CliffHold:NULL];
 }
 
 - (OrderActionType)evaluateGreenFoodSniffedOrder:(GSMSniffedOrder *)sniffed
                                           config:(FilterConfig *)config
                                        outReason:(NSString * __strong *)outReason
                          outIsARRecoveryOverride:(BOOL *)outAROverride {
+    return [self evaluateGreenFoodSniffedOrder:sniffed
+                                        config:config
+                                     outReason:outReason
+                       outIsARRecoveryOverride:outAROverride
+                           outIsAR50CliffHold:NULL];
+}
+
+- (OrderActionType)evaluateGreenFoodSniffedOrder:(GSMSniffedOrder *)sniffed
+                                          config:(FilterConfig *)config
+                                       outReason:(NSString * __strong *)outReason
+                         outIsARRecoveryOverride:(BOOL *)outAROverride
+                             outIsAR50CliffHold:(BOOL *)outCliffHold {
     if (outAROverride) *outAROverride = NO;
+    if (outCliffHold)  *outCliffHold  = NO;
     if (!sniffed || !config || !sniffed.isGreenFood) {
         if (outReason) *outReason = @"";
         return OrderActionNone;
@@ -850,9 +960,11 @@ static inline NSString *arBadgeTag(ARRecoveryTier tier, double effPct) {
     NSString *dTit     = sniffed.dropoffShortAddress ?: (sniffed.dropoffName ?: @"");
     NSString *dSub     = sniffed.dropoffFullAddress ?: dTit;
 
+    double nextARIfReject = 100.0;
+    BOOL cliffBreach      = [self activeWouldRejectBreach50FloorWithConfig:config outNextAR:&nextARIfReject];
     ARRecoveryTier arTier = config.arGuardEnabled ? [self activeARRecoveryTier] : ARRecoveryTierNormal;
     double arPct          = [self activeAREffectivePct];
-    BOOL allowCleanFoodAR = (arTier == ARRecoveryTierSoftAllClean);
+    BOOL allowCleanFoodAR = (arTier == ARRecoveryTierSoftAllClean) || cliffBreach;
 
     if (config.rejectAllFood && !allowCleanFoodAR) {
         NSString *foodTag = sniffed.serviceDisplayName.length > 0 ? sniffed.serviceDisplayName : @"Food";
@@ -867,7 +979,7 @@ static inline NSString *arBadgeTag(ARRecoveryTier tier, double effPct) {
         return OrderActionWaitRetryPrice;
     }
 
-    // Run Gate 1 (TTTM / Basement / Crowded Chains / >=maxOrders) ALWAYS — Tier 1 Hard Rejects NEVER get overridden!
+    // Run Gate 1 (TTTM / Basement / Crowded Chains / >=maxOrders) ALWAYS — Tier 1 Hard Rejects NEVER auto-accept!
     NSInteger evalFare = (fare > 0) ? fare : 15000;
     FoodFilterEvaluation *eval = [[HanoiFoodFilterEngine sharedEngine] evaluateGreenFoodWithFare:evalFare
                                                                                      pickupTitle:pTit
@@ -883,7 +995,16 @@ static inline NSString *arBadgeTag(ARRecoveryTier tier, double effPct) {
     }
 
     if (eval.decision == FoodFilterDecisionRejectHard) {
-        // Tier 1 Hard Reject (TTTM / Basement / Crowded Chain / Overloaded Merchant) -> ALWAYS REJECT [X]!
+        // Tier 1 Hard Reject (TTTM / Basement / Crowded Chain / Overloaded Merchant):
+        // On 50% Cliff Breach -> NEVER auto-tap [X] (would drop AR < 50% & re-lock Auto-Accept!) -> HOLD for manual choice!
+        if (cliffBreach) {
+            if (outCliffHold) *outCliffHold = YES;
+            if (outReason) {
+                *outReason = [NSString stringWithFormat:@"[VÁCH 50%%] %@ (Bấm [X] tụt %.1f%% < 50%% bị khóa Auto!) -> DỪNG [X] TỰ CHỌN!",
+                              eval.reasonSummary ?: @"Food cấm", nextARIfReject];
+            }
+            return OrderActionSkipDisabled;
+        }
         if (outReason) {
             *outReason = (discNote.length > 0 && eval.reasonSummary.length > 0)
                 ? [eval.reasonSummary stringByAppendingString:discNote]
@@ -902,18 +1023,19 @@ static inline NSString *arBadgeTag(ARRecoveryTier tier, double effPct) {
     }
 
     // Clean shop that would normally be Soft-Rejected (either rejectAllFood OR low-price/short-distance):
-    // Under Tier 2 Critical AR Recovery, ACCEPT this clean shop to keep AR > 50%!
+    // Under Tier 2 Critical AR Recovery OR 50% Cliff Guard, ACCEPT this clean shop to keep AR >= 50%!
     if (allowCleanFoodAR) {
         if (outAROverride) *outAROverride = YES;
         if (outReason) {
+            NSString *badge = cliffBreach ? arCliffBadgeTag(nextARIfReject) : arBadgeTag(arTier, arPct);
             NSString *distTxt = (eval.estimatedDistanceKm >= 0.1)
                 ? [NSString stringWithFormat:@" • %.1fkm", eval.estimatedDistanceKm]
                 : (sniffed.serverDistanceKm >= 0.1 ? [NSString stringWithFormat:@" • %.1fkm", sniffed.serverDistanceKm] : @"");
             *outReason = (fare > 0)
                 ? [NSString stringWithFormat:@"%@ Food quán sạch (%ldđ%@%@) -> NHẬN KÉO TỈ LỆ",
-                   arBadgeTag(arTier, arPct), (long)fare, discNote, distTxt]
+                   badge, (long)fare, discNote, distTxt]
                 : [NSString stringWithFormat:@"%@ Food quán sạch%@ -> NHẬN KÉO TỈ LỆ",
-                   arBadgeTag(arTier, arPct), distTxt];
+                   badge, distTxt];
         }
         return OrderActionTapAccept;
     }
@@ -970,10 +1092,12 @@ static inline NSString *arBadgeTag(ARRecoveryTier tier, double effPct) {
     if (sniffed.isGreenFood) {
         NSString *fReason = nil;
         BOOL fAROverride = NO;
+        BOOL fCliffHold = NO;
         OrderActionType fAct = [self evaluateGreenFoodSniffedOrder:sniffed
                                                             config:config
                                                          outReason:&fReason
-                                           outIsARRecoveryOverride:&fAROverride];
+                                           outIsARRecoveryOverride:&fAROverride
+                                               outIsAR50CliffHold:&fCliffHold];
         if (fAct == OrderActionNone || fAct == OrderActionWaitRetryPrice) {
             return nil;
         }
@@ -981,19 +1105,23 @@ static inline NSString *arBadgeTag(ARRecoveryTier tier, double effPct) {
         entry.orderAction          = fAct;
         entry.orderReason          = fReason ?: @"";
         entry.isARRecoveryOverride = fAROverride;
+        entry.isAR50CliffHold      = fCliffHold;
     } else {
         NSString *nfReason = nil;
         BOOL nfAROverride = NO;
+        BOOL nfCliffHold = NO;
         OrderActionType nfAction = [self evaluateNonFoodActionForSniffedOrder:sniffed
                                                                        config:config
                                                                     outReason:&nfReason
-                                                      outIsARRecoveryOverride:&nfAROverride];
+                                                      outIsARRecoveryOverride:&nfAROverride
+                                                          outIsAR50CliffHold:&nfCliffHold];
         if (nfAction == OrderActionNone || nfAction == OrderActionWaitRetryPrice) {
             return nil;
         }
         entry.orderAction          = nfAction;
         entry.orderReason          = nfReason ?: @"";
         entry.isARRecoveryOverride = nfAROverride;
+        entry.isAR50CliffHold      = nfCliffHold;
     }
 
     [_preEvalLock lock];
@@ -1349,6 +1477,7 @@ static inline NSString *arBadgeTag(ARRecoveryTier tier, double effPct) {
     res.orderFingerprint         = preEval.orderFingerprint;
     res.orderAction            = preEval.orderAction;
     res.isARRecoveryOverride   = preEval.isARRecoveryOverride;
+    res.isAR50CliffHold        = preEval.isAR50CliffHold;
     res.orderReason            = [NSString stringWithFormat:@"[⚡SNIPE] %@", preEval.orderReason ?: @""];
     res.ocrBlockCount          = stripBlocks.count;
 
@@ -2115,9 +2244,11 @@ static inline NSString *arBadgeTag(ARRecoveryTier tier, double effPct) {
                 ? [NSString stringWithFormat:@"%@_%@", baseFp, sniffed.orderId]
                 : baseFp;
 
+            double nextARIfReject = 100.0;
+            BOOL cliffBreach      = [self activeWouldRejectBreach50FloorWithConfig:config outNextAR:&nextARIfReject];
             ARRecoveryTier arTier = config.arGuardEnabled ? [self activeARRecoveryTier] : ARRecoveryTierNormal;
             double arPct          = [self activeAREffectivePct];
-            BOOL allowCleanFoodAR = (arTier == ARRecoveryTierSoftAllClean);
+            BOOL allowCleanFoodAR = (arTier == ARRecoveryTierSoftAllClean) || cliffBreach;
 
             if (config.rejectAllFood && !allowCleanFoodAR) {
                 if (headerWasCoveredByBanner && retryCount < 4) {
@@ -2185,7 +2316,15 @@ static inline NSString *arBadgeTag(ARRecoveryTier tier, double effPct) {
 
             NSString *foodDiscNote = discountNoteForSniffed(sniffed);
             if (eval.decision == FoodFilterDecisionRejectHard) {
-                // Tier 1 Hard Reject (TTTM / Basement / Crowded Chain / >=maxOrders) -> ALWAYS REJECT [X]!
+                // Tier 1 Hard Reject (TTTM / Basement / Crowded Chain / >=maxOrders):
+                // On 50% Cliff Breach -> NEVER auto-tap [X] (would drop AR < 50% & lock Auto-Accept!) -> HOLD for manual choice!
+                if (cliffBreach) {
+                    res.isAR50CliffHold = YES;
+                    res.orderAction     = OrderActionSkipDisabled;
+                    res.orderReason     = [NSString stringWithFormat:@"[VÁCH 50%%] %@ (Bấm [X] tụt %.1f%% < 50%% bị khóa Auto!) -> DỪNG [X] TỰ CHỌN!",
+                                           eval.reasonSummary ?: @"Food cấm", nextARIfReject];
+                    return res;
+                }
                 if (headerWasCoveredByBanner && retryCount < 4) {
                     res.orderAction = OrderActionHeaderCovered;
                     res.orderReason = [NSString stringWithFormat:@"%@ (Banner đang che nút [X] -> Vuốt hất Banner trước!)",
@@ -2210,20 +2349,21 @@ static inline NSString *arBadgeTag(ARRecoveryTier tier, double effPct) {
                     ? [eval.reasonSummary stringByAppendingString:foodDiscNote]
                     : eval.reasonSummary;
             } else if (allowCleanFoodAR) {
-                // Clean shop (passed Gate 1!) during Tier 2 Critical AR Recovery -> ACCEPT to keep AR > 50%!
+                // Clean shop (passed Gate 1!) during Tier 2 Critical AR Recovery OR 50% Cliff Guard -> ACCEPT to keep AR >= 50%!
                 res.isARRecoveryOverride = YES;
                 res.orderAction = OrderActionTapAccept;
                 res.orderTargetPoint = [self computeAcceptPointWithAcceptBlock:acceptBlock
                                                                     screenSize:screenSize
                                                                         config:config];
+                NSString *badge = cliffBreach ? arCliffBadgeTag(nextARIfReject) : arBadgeTag(arTier, arPct);
                 NSString *distTxt = (eval.estimatedDistanceKm >= 0.1)
                     ? [NSString stringWithFormat:@" • %.1fkm", eval.estimatedDistanceKm]
                     : @"";
                 res.orderReason = (detectedFare > 0)
                     ? [NSString stringWithFormat:@"%@ Food quán sạch (%ldđ%@%@) -> NHẬN KÉO TỈ LỆ",
-                       arBadgeTag(arTier, arPct), (long)detectedFare, foodDiscNote, distTxt]
+                       badge, (long)detectedFare, foodDiscNote, distTxt]
                     : [NSString stringWithFormat:@"%@ Food quán sạch%@ -> NHẬN KÉO TỈ LỆ",
-                       arBadgeTag(arTier, arPct), distTxt];
+                       badge, distTxt];
             } else {
                 // Top-right [X] button (y ~ 52pt): if a notification banner is covering the top header bar, swipe it away first!
                 if (headerWasCoveredByBanner && retryCount < 4) {
@@ -2275,11 +2415,20 @@ static inline NSString *arBadgeTag(ARRecoveryTier tier, double effPct) {
                 : (isPassengerBikeOnScreen ? @"Green Bike" : @"Green Express");
 
             NSString *nonFoodDiscNote = discountNoteForSniffed(sniffed);
+            double nextARIfRejectNF   = 100.0;
+            BOOL cliffBreachNF        = [self activeWouldRejectBreach50FloorWithConfig:config outNextAR:&nextARIfRejectNF];
 
             // 1. Check Express Blocked Delivery Note ("TX đến Nhà Thuốc Long Châu") ONLY on non-passenger Express orders!
             if (!isPassengerBikeOnScreen && config.expressBlockLongChau) {
                 NSString *blockedNoteKw = [self matchedBlockedExpressNoteInSniffedOrder:sniffed config:config];
                 if (blockedNoteKw.length > 0) {
+                    if (cliffBreachNF) {
+                        res.isAR50CliffHold = YES;
+                        res.orderAction     = OrderActionSkipDisabled;
+                        res.orderReason     = [NSString stringWithFormat:@"[VÁCH 50%%] %@ (Ghi chú cấm: '%@' • Bấm [X] tụt %.1f%% < 50%% bị khóa Auto!) -> DỪNG [X] TỰ CHỌN!",
+                                               svcLabel, blockedNoteKw, nextARIfRejectNF];
+                        return res;
+                    }
                     if (headerWasCoveredByBanner && retryCount < 4) {
                         res.orderAction = OrderActionHeaderCovered;
                         res.orderReason = [NSString stringWithFormat:@"%@ dính ghi chú cấm ('%@') nhưng Banner đang che nút [X] -> Vuốt hất Banner trước...",
@@ -2352,10 +2501,11 @@ static inline NSString *arBadgeTag(ARRecoveryTier tier, double effPct) {
                 if (groupAllowed && !fareExempt && pKm > 0.05 && dKm > 0.05 && (dKm + 0.001) < pKm) {
                     ARRecoveryTier arTier = config.arGuardEnabled ? [self activeARRecoveryTier] : ARRecoveryTierNormal;
                     double arPct          = [self activeAREffectivePct];
-                    if (arTier != ARRecoveryTierNormal) {
+                    if (arTier != ARRecoveryTierNormal || cliffBreachNF) {
+                        NSString *badge = cliffBreachNF ? arCliffBadgeTag(nextARIfRejectNF) : arBadgeTag(arTier, arPct);
                         if (!config.autoAcceptBike) {
                             res.orderAction = OrderActionSkipDisabled;
-                            res.orderReason = [NSString stringWithFormat:@"%@ %@ (Tự nhận đang TẮT)", arBadgeTag(arTier, arPct), svcLabel];
+                            res.orderReason = [NSString stringWithFormat:@"%@ %@ (Tự nhận đang TẮT)", badge, svcLabel];
                             return res;
                         }
                         res.isARRecoveryOverride = YES;
@@ -2365,9 +2515,9 @@ static inline NSString *arBadgeTag(ARRecoveryTier tier, double effPct) {
                                                                                 config:config];
                         res.orderReason = (detectedFare > 0)
                             ? [NSString stringWithFormat:@"%@ %@ (%ldđ%@ • Giao %.1fkm < Nhận %.1fkm) -> NHẬN KÉO TỈ LỆ",
-                               arBadgeTag(arTier, arPct), svcLabel, (long)detectedFare, nonFoodDiscNote, dKm, pKm]
+                               badge, svcLabel, (long)detectedFare, nonFoodDiscNote, dKm, pKm]
                             : [NSString stringWithFormat:@"%@ %@ (Giao %.1fkm < Nhận %.1fkm) -> NHẬN KÉO TỈ LỆ",
-                               arBadgeTag(arTier, arPct), svcLabel, dKm, pKm];
+                               badge, svcLabel, dKm, pKm];
                         return res;
                     }
                     if (headerWasCoveredByBanner && retryCount < 4) {
@@ -2397,18 +2547,20 @@ static inline NSString *arBadgeTag(ARRecoveryTier tier, double effPct) {
                 double bikeKm         = (sniffed && sniffed.serverDistanceKm > 0.1) ? sniffed.serverDistanceKm : 0.0;
                 BOOL wouldSoftReject  = config.rejectAllBike || (detectedFare > 0 && detectedFare < config.minBikePriceVND);
 
-                if (arTier != ARRecoveryTierNormal) {
+                if (arTier != ARRecoveryTierNormal || cliffBreachNF) {
                     BOOL kmAllowsRecovery = YES;
-                    if (arTier == ARRecoveryTierSoftBike &&
+                    if (!cliffBreachNF &&
+                        arTier == ARRecoveryTierSoftBike &&
                         config.arRecoveryMaxBikeKm > 0.5 &&
                         bikeKm > 0.1 &&
                         bikeKm > config.arRecoveryMaxBikeKm) {
                         kmAllowsRecovery = NO;
                     }
                     if (kmAllowsRecovery && (wouldSoftReject || detectedFare <= 0)) {
+                        NSString *badge = cliffBreachNF ? arCliffBadgeTag(nextARIfRejectNF) : arBadgeTag(arTier, arPct);
                         if (!config.autoAcceptBike) {
                             res.orderAction = OrderActionSkipDisabled;
-                            res.orderReason = [NSString stringWithFormat:@"%@ %@ (Tự nhận đang TẮT)", arBadgeTag(arTier, arPct), svcLabel];
+                            res.orderReason = [NSString stringWithFormat:@"%@ %@ (Tự nhận đang TẮT)", badge, svcLabel];
                             return res;
                         }
                         res.isARRecoveryOverride = YES;
@@ -2419,9 +2571,9 @@ static inline NSString *arBadgeTag(ARRecoveryTier tier, double effPct) {
                         NSString *kmNote = (bikeKm > 0.1) ? [NSString stringWithFormat:@" • %.1fkm", bikeKm] : @"";
                         res.orderReason = (detectedFare > 0)
                             ? [NSString stringWithFormat:@"%@ %@ (%ldđ%@%@) -> NHẬN KÉO TỈ LỆ",
-                               arBadgeTag(arTier, arPct), svcLabel, (long)detectedFare, nonFoodDiscNote, kmNote]
+                               badge, svcLabel, (long)detectedFare, nonFoodDiscNote, kmNote]
                             : [NSString stringWithFormat:@"%@ %@%@ -> NHẬN KÉO TỈ LỆ",
-                               arBadgeTag(arTier, arPct), svcLabel, kmNote];
+                               badge, svcLabel, kmNote];
                         return res;
                     }
                 }
