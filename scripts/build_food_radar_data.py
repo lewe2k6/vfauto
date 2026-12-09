@@ -13,6 +13,7 @@ import os
 import sys
 import zlib
 from collections import defaultdict
+from datetime import datetime
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ZLIB_PATH = os.path.join(ROOT_DIR, "Resources", "hanoi_food_index.zlib")
@@ -384,7 +385,8 @@ def main():
     hubs = build_hubs(merch, red_zones)
 
     payload = {
-        "version": "1.0",
+        "version": "1.1",
+        "updatedAt": datetime.now().strftime("%d/%m/%Y"),
         "sourceMerchants": total_raw,
         "coreMerchants": len(merch),
         "grid": grid,

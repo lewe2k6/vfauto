@@ -537,7 +537,7 @@
         <div>
           <p class="card-title" style="color:#34d399;margin-bottom:2px;">Radar Né Food &amp; Bãi Sạch Tại Điểm Đến</p>
           <div id="destFoodLine" class="opt-sub" style="color:#e2e8f0;font-size:12.5px;">
-            Bản đồ nhiệt 17.772 quán &amp; 52 bãi Bike/Express sạch Food toàn Hà Nội
+            Bản đồ nhiệt 18.832 quán (09/12) &amp; 52 bãi Bike/Express sạch Food toàn Hà Nội
           </div>
         </div>
         <a id="openFoodRadarBtn" href="./food-radar.html" class="btn" style="background:linear-gradient(135deg,#059669,#10b981);color:#fff;text-decoration:none;padding:9px 12px;font-size:12.5px;white-space:nowrap;">
@@ -635,7 +635,7 @@
   </div>
 
   <script src="./vendor/jsQR.js"></script>
-  <script src="./food_radar_data.js?v=1"></script>
+  <script src="./food_radar_data.js?v=2"></script>
   <script>
     (function () {
       'use strict';
@@ -933,7 +933,7 @@
         if (!destFoodLine || !openFoodRadarBtn) return;
         if (!item || !item.hasCoords || typeof item.lat !== 'number' || typeof item.lng !== 'number') {
           openFoodRadarBtn.href = './food-radar.html';
-          destFoodLine.textContent = 'Bản đồ nhiệt 17.772 quán & 52 bãi Bike/Express sạch Food toàn Hà Nội';
+          destFoodLine.textContent = 'Bản đồ nhiệt 18.832 quán (09/12) & 52 bãi Bike/Express sạch Food toàn Hà Nội';
           return;
         }
         var fUrl = './food-radar.html?lat=' + item.lat.toFixed(6) + '&lng=' + item.lng.toFixed(6) + '&label=' + encodeURIComponent(item.label || 'Điểm giao');

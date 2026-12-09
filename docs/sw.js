@@ -1,4 +1,4 @@
-const CACHE_NAME = 'vf-bss-qr-rescue-v12';
+const CACHE_NAME = 'vf-bss-qr-rescue-v13';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -6,8 +6,8 @@ const CORE_ASSETS = [
   './weather.html',
   './weather.js?v=3',
   './food-radar.html',
-  './food-radar.js?v=1',
-  './food_radar_data.js?v=1',
+  './food-radar.js?v=2',
+  './food_radar_data.js?v=2',
   './styles.css?v=4',
   './vision.js?v=4',
   './ocr_qr.js?v=4',

@@ -50,8 +50,9 @@
   var hubListEl = document.getElementById('hubList');
 
   if (subMetaText) {
-    subMetaText.textContent = 'DB ' + (DATA.sourceMerchants || 17772).toLocaleString('vi-VN') +
-      ' quán Xanh SM • ' + HUBS.length + ' bãi Bike/Express • ' + RED_ZONES.length + ' ổ đỏ TTTM';
+    var upd = DATA.updatedAt ? (' (' + DATA.updatedAt + ')') : '';
+    subMetaText.textContent = 'DB ' + (DATA.sourceMerchants || 18832).toLocaleString('vi-VN') +
+      ' quán' + upd + ' • ' + HUBS.length + ' bãi sạch • ' + RED_ZONES.length + ' ổ đỏ';
   }
 
   // State
