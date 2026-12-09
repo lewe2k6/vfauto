@@ -525,8 +525,23 @@
             Mở bản đồ Radar 60 tiểu vùng &amp; 45 điểm đen ngập úng Hà Nội
           </div>
         </div>
-        <a id="openWeatherRadarBtn" href="./weather.html" class="btn" style="background:linear-gradient(135deg,#0284c7,#0ea5e9);color:#fff;text-decoration:none;padding:9px 12px;font-size:12.5px;">
+        <a id="openWeatherRadarBtn" href="./weather.html" class="btn" style="background:linear-gradient(135deg,#0284c7,#0ea5e9);color:#fff;text-decoration:none;padding:9px 12px;font-size:12.5px;white-space:nowrap;">
           Soi Mưa &amp; Ngập
+        </a>
+      </div>
+    </div>
+
+    <!-- Live Hanoi Food Density & Clean Hub Strip for Incoming Order -->
+    <div class="card" style="border-color:rgba(52,211,153,0.34);background:rgba(8,25,22,0.94);">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+        <div>
+          <p class="card-title" style="color:#34d399;margin-bottom:2px;">Radar Né Food &amp; Bãi Sạch Tại Điểm Đến</p>
+          <div id="destFoodLine" class="opt-sub" style="color:#e2e8f0;font-size:12.5px;">
+            Bản đồ nhiệt 17.772 quán &amp; 52 bãi Bike/Express sạch Food toàn Hà Nội
+          </div>
+        </div>
+        <a id="openFoodRadarBtn" href="./food-radar.html" class="btn" style="background:linear-gradient(135deg,#059669,#10b981);color:#fff;text-decoration:none;padding:9px 12px;font-size:12.5px;white-space:nowrap;">
+          Radar Né Food
         </a>
       </div>
     </div>
@@ -611,6 +626,8 @@
     </div>
 
     <div class="nav-footer" style="display:flex;justify-content:center;gap:14px;flex-wrap:wrap;">
+      <a href="./food-radar.html" style="color:#6ee7b7;">Radar Né Food &amp; Bãi Sạch Hà Nội</a>
+      <span style="color:#475569;">•</span>
       <a href="./weather.html">Radar Thời Tiết &amp; Điểm Ngập Hà Nội</a>
       <span style="color:#475569;">•</span>
       <a href="./index.html">Cứu Hộ Mã QR Trạm Pin Liệt Cảm Ứng</a>
@@ -618,6 +635,7 @@
   </div>
 
   <script src="./vendor/jsQR.js"></script>
+  <script src="./food_radar_data.js?v=1"></script>
   <script>
     (function () {
       'use strict';
@@ -876,6 +894,123 @@
 
       var destWeatherLine = document.getElementById('destWeatherLine');
       var openWeatherRadarBtn = document.getElementById('openWeatherRadarBtn');
+      var destFoodLine = document.getElementById('destFoodLine');
+      var openFoodRadarBtn = document.getElementById('openFoodRadarBtn');
+      var foodCellMapCache = null;
+
+      function escapeHtmlSmall(s) {
+        return String(s || '')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;');
+      }
+
+      function haversineKmFast(lat1, lng1, lat2, lng2) {
+        var R = 6371.0;
+        var dLat = (lat2 - lat1) * Math.PI / 180;
+        var dLng = (lng2 - lng1) * Math.PI / 180;
+        var a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+                Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+                Math.sin(dLng / 2) * Math.sin(dLng / 2);
+        return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+      }
+
+      function ensureFoodCellMap(grid) {
+        if (foodCellMapCache) return foodCellMapCache;
+        var m = Object.create(null);
+        var cells = grid.cells || [];
+        var stride = grid.stride || 5;
+        var count = Math.floor(cells.length / stride);
+        for (var i = 0; i < count; i++) {
+          var off = i * stride;
+          m[cells[off] * grid.cols + cells[off + 1]] = off;
+        }
+        foodCellMapCache = m;
+        return m;
+      }
+
+      function inspectDestFoodDensity(item) {
+        if (!destFoodLine || !openFoodRadarBtn) return;
+        if (!item || !item.hasCoords || typeof item.lat !== 'number' || typeof item.lng !== 'number') {
+          openFoodRadarBtn.href = './food-radar.html';
+          destFoodLine.textContent = 'Bản đồ nhiệt 17.772 quán & 52 bãi Bike/Express sạch Food toàn Hà Nội';
+          return;
+        }
+        var fUrl = './food-radar.html?lat=' + item.lat.toFixed(6) + '&lng=' + item.lng.toFixed(6) + '&label=' + encodeURIComponent(item.label || 'Điểm giao');
+        openFoodRadarBtn.href = fUrl;
+
+        var data = window.HANOI_FOOD_RADAR_DATA;
+        if (!data || !data.grid) {
+          destFoodLine.textContent = 'Bấm "Radar Né Food" để soi mật độ quán tại điểm đến';
+          return;
+        }
+        if (item.lat < 20.84 || item.lat > 21.24 || item.lng < 105.64 || item.lng > 106.06) {
+          destFoodLine.textContent = 'Điểm đến nằm ngoài vùng dữ liệu nội thành Hà Nội • Bấm Radar để xem tổng quan';
+          return;
+        }
+
+        var grid = data.grid;
+        var cellMap = ensureFoodCellMap(grid);
+        var cells = grid.cells;
+        var cRow = Math.floor((item.lat - grid.latMin) / grid.step);
+        var cCol = Math.floor((item.lng - grid.lngMin) / grid.step);
+        var c05 = 0, c10 = 0, mall05 = 0, mall10 = 0;
+        var span = 5; // 5 * 250m = 1.25km covers 1km radius
+
+        for (var dr = -span; dr <= span; dr++) {
+          var rr = cRow + dr;
+          if (rr < 0 || rr >= grid.rows) continue;
+          var cellLat = grid.latMin + (rr + 0.5) * grid.step;
+          for (var dc = -span; dc <= span; dc++) {
+            var cc = cCol + dc;
+            if (cc < 0 || cc >= grid.cols) continue;
+            var off = cellMap[rr * grid.cols + cc];
+            if (off === undefined) continue;
+            var cellLng = grid.lngMin + (cc + 0.5) * grid.step;
+            var d = haversineKmFast(item.lat, item.lng, cellLat, cellLng);
+            if (d <= 1.02) {
+              var cnt = cells[off + 2];
+              var mal = cells[off + 4];
+              c10 += cnt;
+              mall10 += mal;
+              if (d <= 0.55) {
+                c05 += cnt;
+                mall05 += mal;
+              }
+            }
+          }
+        }
+
+        var hubs = data.hubs || [];
+        var bestEscape = null;
+        var bestRank = -1e9;
+        var bestDist = 99;
+        for (var hi = 0; hi < hubs.length; hi++) {
+          var h = hubs[hi];
+          var hd = haversineKmFast(item.lat, item.lng, h.lat, h.lng);
+          if (hd > 6.5) continue;
+          var rk = h.score - hd * 5.0;
+          if (rk > bestRank) {
+            bestRank = rk;
+            bestEscape = h;
+            bestDist = hd;
+          }
+        }
+
+        var escapeText = bestEscape
+          ? (' • Xong cuốc kéo ra <strong style="color:#6ee7b7;">' + escapeHtmlSmall(bestEscape.name) + '</strong> (' + bestDist.toFixed(1) + 'km, ' + bestEscape.c10 + ' quán)')
+          : '';
+
+        if (c10 > 260 || mall05 >= 8) {
+          destFoodLine.innerHTML = '<strong style="color:#fca5a5;">Ổ FOOD / TTTM (' + c10 + ' quán/1km' + (mall10 > 0 ? (', ' + mall10 + ' quán TTTM') : '') + ')</strong>' + escapeText;
+        } else if (c10 > 140 || c05 > 45 || mall10 >= 15) {
+          destFoodLine.innerHTML = '<strong style="color:#fdba74;">DÀY FOOD (' + c10 + ' quán/1km • ≤500m: ' + c05 + ')</strong>' + escapeText;
+        } else if (c10 > 65 || c05 > 22) {
+          destFoodLine.innerHTML = '<strong style="color:#fde047;">TRUNG BÌNH (' + c10 + ' quán/1km • ≤500m: ' + c05 + ')</strong>' + escapeText;
+        } else {
+          destFoodLine.innerHTML = '<strong style="color:#34d399;">BÃI SẠCH FOOD (' + c10 + ' quán/1km • ≤500m: ' + c05 + ')</strong> — Giao xong đứng chờ Bike/Express luôn!';
+        }
+      }
 
       var KEY_FLOOD_SPOTS = [
         { name: 'Thái Hà - Chùa Bộc', lat: 21.0098, lng: 105.8248 },
@@ -947,6 +1082,7 @@
           heroCoords.textContent = 'Bấm "Điều hướng" trên iPhone 8';
           heroSub.textContent = 'Tọa độ vệ tinh sẽ nổ thẳng sang đây trong 0.2 giây và tự bung Google Maps dẫn đường.';
           inspectDestWeather(null);
+          inspectDestFoodDensity(null);
           return;
         }
         heroCard.className = 'hero-launch';
@@ -954,6 +1090,7 @@
         heroCoords.textContent = item.label || (item.lat + ', ' + item.lng);
         heroSub.textContent = 'Chạm bất kỳ đâu vào ô xanh này để mở lại Google Maps ngay lập tức';
         inspectDestWeather(item);
+        inspectDestFoodDensity(item);
       }
 
       function renderHistory() {

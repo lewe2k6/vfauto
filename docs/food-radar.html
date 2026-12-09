@@ -1,0 +1,589 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#060b14" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Radar Né Food" />
+  <title>Radar Né Food &amp; Bãi Sạch Hà Nội — 17.772 Quán Xanh SM</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <style>
+    :root {
+      --bg: #060b14;
+      --card: rgba(10, 17, 30, 0.93);
+      --card-solid: #0a111e;
+      --border: rgba(52, 211, 153, 0.25);
+      --emerald: #10b981;
+      --emerald-bright: #34d399;
+      --cyan: #38bdf8;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --purple: #c084fc;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+      user-select: none;
+    }
+
+    .app-shell {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+    }
+
+    #foodMap {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      z-index: 1;
+      background: #070d17;
+    }
+
+    .leaflet-layer.gmaps-dark-tiles {
+      filter: invert(92%) hue-rotate(180deg) brightness(94%) contrast(93%) saturate(85%);
+    }
+
+    /* Top HUD */
+    .hud-top {
+      position: relative;
+      z-index: 500;
+      padding: max(8px, env(safe-area-inset-top)) 10px 6px;
+      background: linear-gradient(180deg, rgba(6, 11, 20, 0.96) 0%, rgba(6, 11, 20, 0.84) 80%, rgba(6, 11, 20, 0) 100%);
+      pointer-events: none;
+    }
+    .hud-top > * { pointer-events: auto; }
+
+    .brand-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 6px;
+    }
+    .brand-left {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+    .pulse-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: var(--emerald-bright);
+      box-shadow: 0 0 10px var(--emerald-bright);
+      flex-shrink: 0;
+    }
+    .brand-title {
+      font-size: 13.5px;
+      font-weight: 900;
+      letter-spacing: 0.2px;
+      color: #fff;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .brand-sub {
+      font-size: 10.5px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .top-actions {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-shrink: 0;
+    }
+    .hud-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 6px 9px;
+      border-radius: 9px;
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      background: rgba(15, 23, 42, 0.9);
+      color: #e2e8f0;
+      font-size: 11px;
+      font-weight: 800;
+      text-decoration: none;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .hud-btn.active {
+      background: rgba(16, 185, 129, 0.24);
+      border-color: var(--emerald-bright);
+      color: #6ee7b7;
+    }
+
+    /* Live Spot Diagnostic Banner */
+    .diag-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: 12px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      margin-bottom: 6px;
+      backdrop-filter: blur(8px);
+    }
+    .diag-main {
+      min-width: 0;
+      flex: 1;
+    }
+    .diag-top {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .risk-badge {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 900;
+      letter-spacing: 0.3px;
+      text-transform: uppercase;
+    }
+    .risk-clean { background: rgba(16, 185, 129, 0.24); color: #6ee7b7; border: 1px solid rgba(52, 211, 153, 0.5); }
+    .risk-ok    { background: rgba(245, 158, 11, 0.22); color: #fcd34d; border: 1px solid rgba(251, 191, 36, 0.45); }
+    .risk-heavy { background: rgba(249, 115, 22, 0.25); color: #fdba74; border: 1px solid rgba(251, 146, 60, 0.55); }
+    .risk-red   { background: rgba(239, 68, 68, 0.28);  color: #fca5a5; border: 1px solid rgba(248, 113, 113, 0.6); }
+
+    .diag-loc {
+      font-size: 12px;
+      font-weight: 800;
+      color: #fff;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .diag-metrics {
+      margin-top: 3px;
+      font-size: 11px;
+      color: #cbd5e1;
+      font-variant-numeric: tabular-nums;
+      line-height: 1.35;
+    }
+    .diag-metrics strong { color: #fff; }
+
+    /* Search & Quick Mode Row */
+    .search-row {
+      display: flex;
+      gap: 6px;
+      margin-bottom: 5px;
+    }
+    .search-box {
+      flex: 1;
+      min-width: 0;
+      padding: 7px 10px;
+      border-radius: 10px;
+      border: 1px solid rgba(148, 163, 184, 0.32);
+      background: rgba(10, 17, 30, 0.92);
+      color: #fff;
+      font-size: 12px;
+      font-weight: 600;
+      outline: none;
+    }
+    .search-box::placeholder { color: #64748b; }
+
+    .chip-row {
+      display: flex;
+      gap: 5px;
+      overflow-x: auto;
+      scrollbar-width: none;
+      padding-bottom: 2px;
+    }
+    .chip-row::-webkit-scrollbar { display: none; }
+    .chip-btn {
+      padding: 5px 10px;
+      border-radius: 999px;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      background: rgba(15, 23, 42, 0.88);
+      color: #cbd5e1;
+      font-size: 11px;
+      font-weight: 800;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    .chip-btn.active {
+      background: linear-gradient(135deg, #059669, #10b981);
+      border-color: #34d399;
+      color: #fff;
+    }
+    .chip-btn.rad-active {
+      background: rgba(56, 189, 248, 0.24);
+      border-color: #38bdf8;
+      color: #7dd3fc;
+    }
+
+    /* Floating Right Controls */
+    .floating-controls {
+      position: absolute;
+      right: 10px;
+      top: 50%;
+      transform: translateY(-50%);
+      z-index: 480;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .fab-btn {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      background: rgba(10, 17, 30, 0.92);
+      color: #e2e8f0;
+      font-size: 10px;
+      font-weight: 900;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      line-height: 1.15;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.48);
+    }
+    .fab-btn.active {
+      background: rgba(16, 185, 129, 0.28);
+      border-color: var(--emerald-bright);
+      color: #6ee7b7;
+    }
+    .fab-btn.red-active {
+      background: rgba(239, 68, 68, 0.28);
+      border-color: #f87171;
+      color: #fca5a5;
+    }
+
+    /* Bottom Drawer: Top Clean Hubs */
+    .hud-bottom {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      z-index: 500;
+      padding: 0 10px max(10px, env(safe-area-inset-bottom));
+      pointer-events: none;
+    }
+    .drawer {
+      pointer-events: auto;
+      background: rgba(8, 14, 25, 0.95);
+      border: 1px solid rgba(52, 211, 153, 0.3);
+      border-radius: 16px;
+      box-shadow: 0 -8px 30px rgba(0, 0, 0, 0.6);
+      backdrop-filter: blur(10px);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      transition: max-height 0.22s ease;
+    }
+    .drawer-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 9px 12px 7px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+      cursor: pointer;
+    }
+    .drawer-title {
+      font-size: 12px;
+      font-weight: 900;
+      color: #6ee7b7;
+      letter-spacing: 0.2px;
+    }
+    .drawer-sub {
+      font-size: 10.5px;
+      color: var(--muted);
+    }
+    .drawer-toggle {
+      padding: 4px 9px;
+      border-radius: 8px;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      background: rgba(30, 41, 59, 0.85);
+      color: #e2e8f0;
+      font-size: 10.5px;
+      font-weight: 800;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .hub-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 8px 10px 10px;
+      max-height: 225px;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+    .drawer.expanded .hub-list {
+      max-height: 52vh;
+    }
+    .drawer.collapsed .hub-list {
+      display: none;
+    }
+
+    .hub-card {
+      padding: 9px 10px;
+      border-radius: 12px;
+      background: rgba(15, 23, 42, 0.88);
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .hub-card.selected {
+      border-color: var(--emerald-bright);
+      background: rgba(6, 78, 59, 0.35);
+    }
+    .hub-row-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .hub-name {
+      font-size: 12.8px;
+      font-weight: 800;
+      color: #fff;
+      line-height: 1.28;
+    }
+    .hub-dist {
+      font-size: 11px;
+      font-weight: 900;
+      color: #38bdf8;
+      white-space: nowrap;
+      font-variant-numeric: tabular-nums;
+    }
+    .hub-score {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 28px;
+      padding: 2px 6px;
+      border-radius: 7px;
+      font-size: 11px;
+      font-weight: 900;
+      background: rgba(16, 185, 129, 0.24);
+      color: #6ee7b7;
+      border: 1px solid rgba(52, 211, 153, 0.45);
+      margin-right: 5px;
+      vertical-align: middle;
+    }
+    .hub-score.mid {
+      background: rgba(245, 158, 11, 0.22);
+      color: #fcd34d;
+      border-color: rgba(251, 191, 36, 0.45);
+    }
+    .hub-stats {
+      font-size: 11px;
+      color: #cbd5e1;
+      font-variant-numeric: tabular-nums;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    .hub-tag {
+      padding: 1px 6px;
+      border-radius: 5px;
+      font-size: 9.8px;
+      font-weight: 800;
+      background: rgba(56, 189, 248, 0.16);
+      color: #7dd3fc;
+      border: 1px solid rgba(56, 189, 248, 0.35);
+    }
+    .hub-tag.mo3 {
+      background: rgba(16, 185, 129, 0.22);
+      color: #6ee7b7;
+      border-color: rgba(52, 211, 153, 0.45);
+    }
+    .hub-tip {
+      font-size: 11px;
+      color: #94a3b8;
+      line-height: 1.35;
+    }
+    .hub-actions {
+      display: grid;
+      grid-template-columns: 1.35fr 1fr;
+      gap: 7px;
+      margin-top: 2px;
+    }
+    .hub-btn-go {
+      padding: 8px 10px;
+      border-radius: 9px;
+      border: none;
+      background: linear-gradient(135deg, #059669, #10b981);
+      color: #fff;
+      font-size: 12px;
+      font-weight: 900;
+      text-align: center;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    .hub-btn-view {
+      padding: 8px 10px;
+      border-radius: 9px;
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      background: rgba(14, 116, 144, 0.25);
+      color: #7dd3fc;
+      font-size: 12px;
+      font-weight: 800;
+      text-align: center;
+      cursor: pointer;
+    }
+
+    /* Map Pins */
+    .clean-pin {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(6, 78, 59, 0.94);
+      border: 1.5px solid #34d399;
+      color: #ecfdf5;
+      font-size: 10px;
+      font-weight: 900;
+      white-space: nowrap;
+      transform: translate(-50%, -50%);
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.55);
+    }
+    .clean-pin.mid {
+      background: rgba(120, 53, 15, 0.94);
+      border-color: #fbbf24;
+      color: #fef3c7;
+    }
+    .red-pin {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 2px 6px;
+      border-radius: 999px;
+      background: rgba(127, 29, 29, 0.94);
+      border: 1.5px solid #f87171;
+      color: #fee2e2;
+      font-size: 9.5px;
+      font-weight: 900;
+      white-space: nowrap;
+      transform: translate(-50%, -50%);
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.55);
+    }
+
+    .leaflet-popup-content-wrapper {
+      background: #0a111e !important;
+      color: #f8fafc !important;
+      border: 1px solid rgba(52, 211, 153, 0.42);
+      border-radius: 12px !important;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65) !important;
+    }
+    .leaflet-popup-tip { background: #0a111e !important; }
+    .leaflet-popup-content { margin: 10px 12px !important; font-size: 12px; line-height: 1.4; }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <div id="foodMap"></div>
+
+    <!-- Top HUD -->
+    <div class="hud-top">
+      <div class="brand-row">
+        <div class="brand-left">
+          <span class="pulse-dot"></span>
+          <div style="min-width:0;">
+            <div class="brand-title">RADAR NÉ FOOD &amp; BÃI SẠCH HÀ NỘI</div>
+            <div id="subMetaText" class="brand-sub">DB 17.772 quán Xanh SM • 52 bãi Bike/Express • 40 ổ đỏ</div>
+          </div>
+        </div>
+        <div class="top-actions">
+          <a href="./weather.html" class="hud-btn">Mưa &amp; Ngập</a>
+          <a href="./map.html" class="hud-btn">Bắn Map</a>
+        </div>
+      </div>
+
+      <!-- Live Spot / Tapped Coordinate Diagnosis -->
+      <div class="diag-banner">
+        <div class="diag-main">
+          <div class="diag-top">
+            <span id="diagRiskBadge" class="risk-badge risk-clean">ĐANG DÒ GPS</span>
+            <span id="diagLocTitle" class="diag-loc">Chạm bất kỳ đâu trên bản đồ để soi mật độ Food</span>
+          </div>
+          <div id="diagMetricsText" class="diag-metrics">
+            Đang tải lưới 250m toàn Hà Nội...
+          </div>
+        </div>
+        <button id="resetToGpsBtn" type="button" class="hud-btn" style="padding:7px 9px;">Về GPS</button>
+      </div>
+
+      <div class="search-row">
+        <input id="hubSearchInput" type="search" class="search-box" placeholder="Tìm quận / bãi / TTTM (VD: Hoàng Mai, Mỹ Đình, Gamuda, Times)..." autocomplete="off" />
+      </div>
+
+      <div class="chip-row" id="filterChipRow">
+        <button type="button" class="chip-btn active" data-mode="ALL">Tất cả bãi sạch</button>
+        <button type="button" class="chip-btn" data-mode="MO_3_DON">Mở 3 đơn đầu ngày</button>
+        <button type="button" class="chip-btn" data-mode="EXPRESS">Ưu tiên Express / Kho</button>
+        <button type="button" class="chip-btn" data-mode="BIKE">Ưu tiên Bike xa</button>
+        <button type="button" class="chip-btn" data-rad="3">≤ 3km</button>
+        <button type="button" class="chip-btn rad-active" data-rad="6">≤ 6km</button>
+        <button type="button" class="chip-btn" data-rad="10">≤ 10km</button>
+        <button type="button" class="chip-btn" data-rad="99">Toàn HN</button>
+      </div>
+    </div>
+
+    <!-- Floating Right Map Toggles -->
+    <div class="floating-controls">
+      <button id="gpsFabBtn" type="button" class="fab-btn" title="Định vị GPS hiện tại">GPS</button>
+      <button id="heatFabBtn" type="button" class="fab-btn active" title="Bật/tắt lớp nhiệt Food 250m">Nhiệt</button>
+      <button id="hubFabBtn" type="button" class="fab-btn active" title="Bật/tắt ghim 52 bãi sạch">Bãi<br/>Sạch</button>
+      <button id="redFabBtn" type="button" class="fab-btn red-active" title="Bật/tắt 40 ổ đỏ TTTM/Food">Ổ Đỏ<br/>TTTM</button>
+      <button id="themeFabBtn" type="button" class="fab-btn" title="Đổi nền bản đồ Sáng/Tối">Sáng<br/>Tối</button>
+    </div>
+
+    <!-- Bottom Sheet: Nearest Clean Safe Havens -->
+    <div class="hud-bottom">
+      <div id="hubDrawer" class="drawer">
+        <div id="drawerHeader" class="drawer-head">
+          <div>
+            <div id="drawerTitle" class="drawer-title">TOP BÃI SẠCH FOOD GẦN NHẤT</div>
+            <div id="drawerSub" class="drawer-sub">Xếp theo độ sạch Food + gần vị trí đang chọn</div>
+          </div>
+          <button id="drawerToggleBtn" type="button" class="drawer-toggle">Mở rộng</button>
+        </div>
+        <div id="hubList" class="hub-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="./food_radar_data.js?v=1"></script>
+  <script src="./food-radar.js?v=1"></script>
+</body>
+</html>
