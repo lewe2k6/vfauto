@@ -1908,7 +1908,7 @@ int main(int argc, const char *argv[]) {
         ASSERT_TRUE(![scanner headerNormIndicatesExpress2H:@"sieu toc 12h trua"], "25I: '12h' must NEVER false-match 2h");
         ASSERT_TRUE(![scanner headerNormIndicatesExpress2H:@"green food"],       "25I: 'green food' -> NO");
         NSDictionary *exp2HLongChau90k = @{
-            @"id": @"01HKCAB44HEK87D5KXJCF25I01",
+            @"id": @"01HKCAB44HEK87D5KXJCF25J01",
             @"service": @{ @"display_name": @"Green Express 2H", @"service_type": @"EXPRESS-SAMEDAY" },
             @"fee": @{ @"total_fee": @90000, @"total_pay": @90000 },
             @"path": @[
