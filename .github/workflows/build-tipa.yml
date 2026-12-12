@@ -58,9 +58,9 @@ jobs:
       - name: Publish Direct Download Release for Safari iPhone
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v5.6.2-ts
-          name: "Pin & Nhiệt Độ v5.6.2 (Auto Reset 00:00 Giờ VN + Khóa Vách Đá 50% + Đếm 3 Đơn Mở Tự Nhận) + CoolDash6 v1.0"
-          body: "Bao gồm: (1) PinNhietDo_TS.tipa / .ipa v5.6.2 (Fix chuẩn reset 00:00 giờ VN về 0/0 độc lập AR Guard & hoạt động cả khi khóa màn/tắt Master + tự đếm 3 đơn Xanh SM Tự Động Nhận đầu ngày báo mở khóa tắt Auto + Khóa Vách Đá 50% không bao giờ tự bấm [X] kéo AR < 50% làm khóa Tự động nhận); (2) BanMap_TS.tipa / .ipa v1.0; (3) CoolDash6.ipa v1.0."
+          tag_name: v5.6.3-ts
+          name: "Pin & Nhiệt Độ v5.6.3 (2 Bộ Lọc Express 2H Độc Lập: Người Thường vs Shopee Seller/Buyer + Tự Chặn Giờ Tối) + CoolDash6 v1.0"
+          body: "Bao gồm: (1) PinNhietDo_TS.tipa / .ipa v5.6.3 (Tách riêng 2 bộ lọc Express 2H độc lập: Người đặt bình thường vs Shopee seller/buyer + UUID Shopee; chọn Hủy sạch 100% chặn cứng không để AR Guard tự nhận / chỉ HOLD khi sát vách 50%, hoặc đặt giới hạn tiền tối thiểu riêng; tùy chọn tự động Hủy sạch 100% Shopee 2H buổi tối 20:00-08:00 giờ VN; merge giữ dữ liệu FSCache+CacheWAL; sửa lỗi log svcLabel dính chuỗi COD; kèm DB 18.832 quán Hà Nội 09/12/2026); (2) BanMap_TS.tipa / .ipa v1.0; (3) CoolDash6.ipa v1.0."
           prerelease: false
           files: |
             build/PinNhietDo_TS.tipa
