@@ -16,8 +16,16 @@ DASHCAM_APP_NAME   := CoolDash6
 DASHCAM_BUNDLE_DIR := build/DashcamPayload/Payload/$(DASHCAM_APP_NAME).app
 OUT_DASHCAM_IPA    := build/CoolDash6.ipa
 
+GIAGOC_APP_NAME    := GiaGocLive
+GIAGOC_BUNDLE_DIR  := build/GiaGocPayload/Payload/$(GIAGOC_APP_NAME).app
+OUT_GIAGOC_TIPA    := build/GiaGoc_TS.tipa
+OUT_GIAGOC_IPA     := build/GiaGoc_TS.ipa
+
 CFLAGS    := -arch arm64 -isysroot $(SDK) -miphoneos-version-min=15.0 -fobjc-arc -O2 \
              -IShared -ISources/App -ISources/Daemon -ISources/MapApp -Wno-deprecated-declarations
+
+GIAGOC_CFLAGS := -arch arm64 -isysroot $(SDK) -miphoneos-version-min=14.0 -fobjc-arc -O2 \
+                 -DGIAGOC_ULTRA_LITE=1 -IShared -ISources/Daemon -ISources/GiaGocApp -Wno-deprecated-declarations
 
 DASHCAM_CFLAGS := -arch arm64 -isysroot $(SDK) -miphoneos-version-min=12.0 -fobjc-arc -O2 \
                   -ISources/DashcamApp -Wno-deprecated-declarations
@@ -26,6 +34,8 @@ APP_SRCS  := Sources/App/main.m \
              Sources/App/StealthBatteryViewController.m \
              Sources/App/SecretConfigViewController.m \
              Sources/App/CoordinatePickerViewController.m \
+             Sources/App/FullLogViewerViewController.m \
+             Sources/Daemon/TelegramLogRelay.m \
              Shared/TSUtil.m
 
 DAEMON_SRCS := Sources/Daemon/pind_main.m \
@@ -34,7 +44,17 @@ DAEMON_SRCS := Sources/Daemon/pind_main.m \
                Sources/Daemon/HanoiFoodFilterEngine.m \
                Sources/Daemon/GSMOrderPayloadSniffer.m \
                Sources/Daemon/StealthStatusPillHUD.m \
+               Sources/Daemon/TelegramLogRelay.m \
                Shared/TSUtil.m
+
+GIAGOC_APP_SRCS := Sources/GiaGocApp/giagoc_main.m \
+                   Sources/GiaGocApp/GiaGocViewController.m \
+                   Sources/GiaGocApp/GiaGocConfig.m
+
+GIAGOC_DAEMON_SRCS := Sources/GiaGocApp/giagocd_main.m \
+                      Sources/GiaGocApp/GiaGocConfig.m \
+                      Sources/GiaGocApp/FarePopupOverlayHUD.m \
+                      Sources/Daemon/GSMOrderPayloadSniffer.m
 
 MAP_APP_SRCS := Sources/MapApp/map_main.m \
                 Sources/MapApp/MapRelayViewController.m \
@@ -65,11 +85,14 @@ DASHCAM_FRAMEWORKS := -framework Foundation -framework UIKit -framework AVFounda
                       -framework CoreLocation -framework CoreMotion -framework SystemConfiguration \
                       -framework QuartzCore -lsqlite3
 
+GIAGOC_APP_FRAMEWORKS    := -framework Foundation -framework UIKit -framework CoreGraphics -framework QuartzCore
+GIAGOC_DAEMON_FRAMEWORKS := -framework Foundation -framework CoreGraphics -framework CoreText -framework QuartzCore
+
 .PHONY: all clean
 
 all: $(OUT_TIPA)
 
-$(OUT_TIPA): $(APP_SRCS) $(DAEMON_SRCS) $(MAP_APP_SRCS) $(MAP_HELPER_SRCS) $(DASHCAM_SRCS) Sources/App/PureQRCode.h Resources/Info.plist Resources/Info_BanMap.plist Resources/Info_CoolDash6.plist Resources/app.entitlements Resources/daemon.entitlements Resources/dashcam.entitlements Resources/hanoi_food_index.zlib
+$(OUT_TIPA): $(APP_SRCS) $(DAEMON_SRCS) $(MAP_APP_SRCS) $(MAP_HELPER_SRCS) $(DASHCAM_SRCS) $(GIAGOC_APP_SRCS) $(GIAGOC_DAEMON_SRCS) Sources/App/PureQRCode.h Resources/Info.plist Resources/Info_BanMap.plist Resources/Info_CoolDash6.plist Resources/Info_GiaGoc.plist Resources/app.entitlements Resources/daemon.entitlements Resources/dashcam.entitlements Resources/hanoi_food_index.zlib
 	@echo "==> Generating App Icons & Verifying Hanoi Food Index..."
 	python3 scripts/generate_icon.py
 	python3 scripts/build_hanoi_food_index.py
@@ -115,7 +138,21 @@ $(OUT_TIPA): $(APP_SRCS) $(DAEMON_SRCS) $(MAP_APP_SRCS) $(MAP_HELPER_SRCS) $(DAS
 	$(LDID) -SResources/dashcam.entitlements "$(DASHCAM_BUNDLE_DIR)/$(DASHCAM_APP_NAME)"
 	cd build/DashcamPayload && zip -qry ../CoolDash6.ipa Payload
 	rm -rf build/DashcamPayload
-	@echo "==> DONE: $(OUT_TIPA), $(OUT_MAP_TIPA) & $(OUT_DASHCAM_IPA)"
+	@echo "==> Preparing Ultra-Lite iPhone 6s GiaGocLive Bundle ($(GIAGOC_APP_NAME))..."
+	mkdir -p "$(GIAGOC_BUNDLE_DIR)"
+	cp Resources/Info_GiaGoc.plist "$(GIAGOC_BUNDLE_DIR)/Info.plist"
+	cp Resources/AppIcon60x60@2x.png "$(GIAGOC_BUNDLE_DIR)/"
+	cp Resources/AppIcon60x60@3x.png "$(GIAGOC_BUNDLE_DIR)/"
+	$(CC) $(GIAGOC_CFLAGS) $(GIAGOC_DAEMON_SRCS) $(GIAGOC_DAEMON_FRAMEWORKS) -o "$(GIAGOC_BUNDLE_DIR)/giagocd"
+	chmod 0755 "$(GIAGOC_BUNDLE_DIR)/giagocd"
+	$(LDID) -SResources/daemon.entitlements "$(GIAGOC_BUNDLE_DIR)/giagocd"
+	$(CC) $(GIAGOC_CFLAGS) $(GIAGOC_APP_SRCS) $(GIAGOC_APP_FRAMEWORKS) -o "$(GIAGOC_BUNDLE_DIR)/$(GIAGOC_APP_NAME)"
+	chmod 0755 "$(GIAGOC_BUNDLE_DIR)/$(GIAGOC_APP_NAME)"
+	$(LDID) -SResources/app.entitlements "$(GIAGOC_BUNDLE_DIR)/$(GIAGOC_APP_NAME)"
+	cd build/GiaGocPayload && zip -qry ../GiaGoc_TS.tipa Payload
+	cp "$(OUT_GIAGOC_TIPA)" "$(OUT_GIAGOC_IPA)"
+	rm -rf build/GiaGocPayload
+	@echo "==> DONE: $(OUT_TIPA), $(OUT_GIAGOC_TIPA), $(OUT_MAP_TIPA) & $(OUT_DASHCAM_IPA)"
 
 clean:
 	rm -rf build

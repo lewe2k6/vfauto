@@ -1,5 +1,7 @@
 #import "SecretConfigViewController.h"
 #import "CoordinatePickerViewController.h"
+#import "FullLogViewerViewController.h"
+#import "TelegramLogRelay.h"
 #import "SharedConfig.h"
 #import "PureQRCode.h"
 #import <notify.h>
@@ -84,6 +86,13 @@
     UILabel     *_lblGmapsStatus;
     UISwitch    *_swMapRelay;
     UISwitch    *_swMapReturn;
+
+    // Card 6: Full Daily Log & Rate-Limit-Safe Telegram Sync
+    UISwitch           *_swTelegramLog;
+    UIStackView        *_tgConfigGroup;
+    UILabel            *_lblTelegramCreds;
+    UISegmentedControl *_segTelegramMode;
+    UISwitch           *_swTelegramAutoDailyFile;
     UIImageView *_qrImageView;
     UILabel     *_lblMapTopic;
     UILabel     *_lblBarkStatus;
@@ -150,6 +159,13 @@
     navTitleLbl.textAlignment = NSTextAlignmentCenter;
     self.navigationItem.titleView = navTitleLbl;
     self.view.backgroundColor = [UIColor colorWithRed:0.06 green:0.07 blue:0.09 alpha:1.0];
+
+    UIBarButtonItem *fullLogItem = [[UIBarButtonItem alloc] initWithTitle:@"Nhật Ký"
+                                                                    style:UIBarButtonItemStylePlain
+                                                                   target:self
+                                                                   action:@selector(openFullLogViewer)];
+    fullLogItem.tintColor = [UIColor colorWithRed:0.25 green:0.90 blue:0.65 alpha:1.0];
+    self.navigationItem.leftBarButtonItem = fullLogItem;
 
     UIBarButtonItem *closeItem = [[UIBarButtonItem alloc] initWithTitle:@"Đóng"
                                                                   style:UIBarButtonItemStyleDone
@@ -1136,6 +1152,10 @@
     _slHoldMax  = [self addSliderRowTo:sec5 min:45.0f   max:180.0f  outLabel:&_lblHoldMax action:@selector(sliderChanged)];
     _slCooldown = [self addSliderRowTo:sec5 min:1000.0f max:6000.0f outLabel:&_lblCooldown action:@selector(sliderChanged)];
 
+    UIButton *openFullLogBtn = [self makeStepButton:@"Mở Sổ Nhật Ký Full (7 Ngày • Thẻ Đơn + Log Thô)" tag:0 action:@selector(openFullLogViewer)];
+    openFullLogBtn.backgroundColor = [UIColor colorWithRed:0.06 green:0.55 blue:0.42 alpha:1.0];
+    [sec5 addArrangedSubview:openFullLogBtn];
+
     _logTextView = [[UITextView alloc] init];
     _logTextView.editable = NO;
     _logTextView.backgroundColor = [UIColor colorWithWhite:0.05 alpha:1.0];
@@ -1146,11 +1166,70 @@
     [sec5 addArrangedSubview:_logTextView];
 
     UIButton *clearLogBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    [clearLogBtn setTitle:@"Xóa sạch Nhật ký" forState:UIControlStateNormal];
+    [clearLogBtn setTitle:@"Xóa sạch Nhật ký hôm nay" forState:UIControlStateNormal];
     [clearLogBtn setTitleColor:[UIColor systemRedColor] forState:UIControlStateNormal];
     [self configureResponsiveButton:clearLogBtn];
     [clearLogBtn addTarget:self action:@selector(clearLogsTapped) forControlEvents:UIControlEventTouchUpInside];
     [sec5 addArrangedSubview:clearLogBtn];
+
+    // --- CARD 6: TELEGRAM FULL LOG SYNC (0% RATE LIMIT) ---
+    UIStackView *sec6 = nil;
+    [self makeCardWithTitle:@"6. Đồng Bộ Nhật Ký Telegram (0% Chạm Rate Limit)" addTo:_stackView outBody:&sec6];
+
+    _swTelegramLog = [self addSwitchRowTo:sec6
+                                    title:@"Bật đồng bộ Nhật ký lên Telegram"
+                                 subtitle:@"Gom gói 6s & giãn nhịp >= 3.5s/tin (an toàn cả DM lẫn Group), tự xử lý 429 và đóng file .txt nếu tồn > 12KB"
+                                   action:@selector(generalControlChanged)];
+
+    UIStackView *tgGrp = [[UIStackView alloc] init];
+    tgGrp.axis = UILayoutConstraintAxisVertical;
+    tgGrp.alignment = UIStackViewAlignmentFill;
+    tgGrp.spacing = 10;
+    tgGrp.layoutMargins = UIEdgeInsetsMake(10, 10, 10, 10);
+    tgGrp.layoutMarginsRelativeArrangement = YES;
+    tgGrp.backgroundColor = [UIColor colorWithRed:0.10 green:0.15 blue:0.22 alpha:1.0];
+    tgGrp.layer.cornerRadius = 10;
+    tgGrp.clipsToBounds = YES;
+
+    _lblTelegramCreds = [[UILabel alloc] init];
+    _lblTelegramCreds.font = [UIFont monospacedDigitSystemFontOfSize:12.5 weight:UIFontWeightSemibold];
+    _lblTelegramCreds.textColor = [UIColor colorWithRed:0.55 green:0.86 blue:1.0 alpha:1.0];
+    [self configureResponsiveLabel:_lblTelegramCreds];
+    [tgGrp addArrangedSubview:_lblTelegramCreds];
+
+    UIButton *editTgBtn = [self makeStepButton:@"Nhập Bot Token & Chat ID Telegram" tag:0 action:@selector(promptTelegramCredentials)];
+    editTgBtn.backgroundColor = [UIColor colorWithRed:0.12 green:0.44 blue:0.78 alpha:1.0];
+    [tgGrp addArrangedSubview:editTgBtn];
+
+    UILabel *modeLbl = [[UILabel alloc] init];
+    modeLbl.text = @"Chế độ gửi Realtime:";
+    modeLbl.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightBold];
+    modeLbl.textColor = [UIColor colorWithWhite:0.85 alpha:1.0];
+    [tgGrp addArrangedSubview:modeLbl];
+
+    _segTelegramMode = [[UISegmentedControl alloc] initWithItems:@[@"Chỉ Thẻ Đơn", @"Full Mọi Thứ (Gom 6s)"]];
+    [_segTelegramMode addTarget:self action:@selector(generalControlChanged) forControlEvents:UIControlEventValueChanged];
+    [tgGrp addArrangedSubview:_segTelegramMode];
+
+    _swTelegramAutoDailyFile = [self addSwitchRowTo:tgGrp
+                                              title:@"Tự gửi File Full Log lúc 00:00 mỗi ngày"
+                                           subtitle:@"Trước khi reset ngày mới, tự gửi tổng kết + đính kèm đủ file .log & .jsonl của ngày cũ (chỉ tốn 1-2 request)"
+                                             action:@selector(generalControlChanged)];
+
+    UIStackView *tgActionRow = [[UIStackView alloc] init];
+    tgActionRow.axis = UILayoutConstraintAxisHorizontal;
+    tgActionRow.distribution = UIStackViewDistributionFillEqually;
+    tgActionRow.spacing = 8;
+    UIButton *testTgBtn = [self makeStepButton:@"Test Telegram" tag:0 action:@selector(testTelegramTapped)];
+    testTgBtn.backgroundColor = [UIColor colorWithRed:0.12 green:0.56 blue:0.40 alpha:1.0];
+    UIButton *sendFileBtn = [self makeStepButton:@"Gửi Full Log Hôm Nay" tag:0 action:@selector(sendTodayFullLogToTelegramTapped)];
+    sendFileBtn.backgroundColor = [UIColor colorWithRed:0.42 green:0.32 blue:0.74 alpha:1.0];
+    [tgActionRow addArrangedSubview:testTgBtn];
+    [tgActionRow addArrangedSubview:sendFileBtn];
+    [tgGrp addArrangedSubview:tgActionRow];
+
+    _tgConfigGroup = tgGrp;
+    [sec6 addArrangedSubview:tgGrp];
 }
 
 #pragma mark - Sync UI
@@ -1204,6 +1283,9 @@
 
     _swMapRelay.on      = _cfg.mapRelayEnabled;
     _swMapReturn.on     = _cfg.mapRelayReturnToDriver;
+    _swTelegramLog.on   = _cfg.telegramLogEnabled;
+    _segTelegramMode.selectedSegmentIndex = (_cfg.telegramLogMode == 0) ? 0 : 1;
+    _swTelegramAutoDailyFile.on = _cfg.telegramAutoSendDailyFile;
 
     _segCoordMode.selectedSegmentIndex = (_cfg.coordMode == CoordModeFixedManual) ? 1 : 0;
 
@@ -1344,6 +1426,14 @@
     _foodSmartFilterCardBody.userInteractionEnabled = !_cfg.rejectAllFood;
     _lblMinFoodPrice.text = [NSString stringWithFormat:@"Giá tối thiểu nhận Green Food: %@\n(Quán sạch: Giá >= mức này tự Nhận ngay 0ms; thấp hơn sẽ xét tiếp Km)",
                              [self formatVND:_cfg.minFoodPriceVND]];
+
+    NSString *tok = _cfg.telegramBotToken ?: @"";
+    NSString *cid = _cfg.telegramChatId ?: @"";
+    NSString *tokDisp = (tok.length >= 15)
+        ? [NSString stringWithFormat:@"Đã lưu (...%@)", [tok substringFromIndex:(tok.length - 6)]]
+        : @"Chưa nhập";
+    NSString *cidDisp = (cid.length >= 2) ? cid : @"Chưa nhập";
+    _lblTelegramCreds.text = [NSString stringWithFormat:@"Bot Token: %@  |  Chat ID: %@", tokDisp, cidDisp];
 
     if (_cfg.foodMaxMerchantOrders <= 0) {
         _lblMaxMerchantOrders.text = @"Lọc Điểm Đông Liên Sàn (Xanh + Grab + Shopee): ĐANG TẮT (0)";
@@ -1491,6 +1581,9 @@
     _cfg.autoKillAndRelaunchApp = _swAutoKill.isOn;
     _cfg.mapRelayEnabled        = _swMapRelay.isOn;
     _cfg.mapRelayReturnToDriver = _swMapReturn.isOn;
+    _cfg.telegramLogEnabled        = _swTelegramLog.isOn;
+    _cfg.telegramLogMode           = (_segTelegramMode.selectedSegmentIndex == 0) ? 0 : 1;
+    _cfg.telegramAutoSendDailyFile = _swTelegramAutoDailyFile.isOn;
     _cfg.coordMode              = (CoordMode)_segCoordMode.selectedSegmentIndex;
 
     [self updateValueLabels];
@@ -2214,6 +2307,73 @@
     [st saveStateAndNotify:NO];
     notify_post(kNotifyResetCounters);
     [self refreshStatusAndLogs];
+}
+
+- (void)openFullLogViewer {
+    FullLogViewerViewController *vc = [[FullLogViewerViewController alloc] init];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
+    nav.modalPresentationStyle = UIModalPresentationFullScreen;
+    nav.navigationBar.barStyle = UIBarStyleBlack;
+    nav.navigationBar.tintColor = [UIColor systemTealColor];
+    [self presentViewController:nav animated:YES completion:nil];
+}
+
+- (void)promptTelegramCredentials {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Cấu Hình Bot Telegram"
+                                                                message:@"Nhập Bot Token lấy từ @BotFather và Chat ID (DM cá nhân hoặc ID Group có dấu trừ phía trước)."
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"Bot Token (VD: 7123456:AAH...)";
+        tf.autocorrectionType = UITextAutocorrectionTypeNo;
+        tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+        tf.text = self->_cfg.telegramBotToken ?: @"";
+    }];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"Chat ID (VD: 123456789 hoặc -100123...)";
+        tf.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
+        tf.text = self->_cfg.telegramChatId ?: @"";
+    }];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Lưu" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        NSString *t = [ac.textFields[0].text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        NSString *c = [ac.textFields[1].text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        self->_cfg.telegramBotToken = t ?: @"";
+        self->_cfg.telegramChatId   = c ?: @"";
+        [self updateValueLabels];
+        [self->_cfg saveToDiskAndNotify:YES];
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)testTelegramTapped {
+    NSString *html = [NSString stringWithFormat:@"✅ <b>PinNhietDo v%@</b> kết nối Telegram thành công!\nChế độ: <b>%@</b> • Pacing >= 3.5s/tin (0%% rate limit).",
+                      kCurrentDaemonVersion,
+                      (_cfg.telegramLogMode == 0 ? @"Chỉ Thẻ Đơn" : @"Full Mọi Thứ (Gom 6s)")];
+    [[TelegramLogRelay sharedRelay] sendOneShotHTML:html config:_cfg completion:^(BOOL ok, NSString *detail) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIAlertController *res = [UIAlertController alertControllerWithTitle:(ok ? @"Test Thành Công!" : @"Test Thất Bại")
+                                                                         message:(detail ?: @"")
+                                                                  preferredStyle:UIAlertControllerStyleAlert];
+            [res addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+            [self presentViewController:res animated:YES completion:nil];
+        });
+    }];
+}
+
+- (void)sendTodayFullLogToTelegramTapped {
+    NSString *today = LocalCalendarDateYMDForEpoch(0.0, nil);
+    [[TelegramLogRelay sharedRelay] sendDailyLogsForDateYMD:today
+                                                summaryLine:[NSString stringWithFormat:@"Xuất tay từ PinNhietDo v%@", kCurrentDaemonVersion]
+                                                     config:_cfg
+                                                 completion:^(BOOL ok, NSString *detail) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            UIAlertController *res = [UIAlertController alertControllerWithTitle:(ok ? @"Đã Gửi File Full Log!" : @"Gửi File Thất Bại")
+                                                                         message:(detail ?: @"")
+                                                                  preferredStyle:UIAlertControllerStyleAlert];
+            [res addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+            [self presentViewController:res animated:YES completion:nil];
+        });
+    }];
 }
 
 - (void)clearLogsTapped {

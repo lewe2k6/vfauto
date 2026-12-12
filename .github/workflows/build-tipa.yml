@@ -31,14 +31,16 @@ jobs:
           make all
           ls -lh build/
 
-      - name: Run Native Objective-C Verification Suite (GSMOrderPayloadSniffer, HanoiFoodFilterEngine, OrderScanner & StealthStatusPillHUD)
+      - name: Run Native Objective-C Verification Suite (27 Suites: Sniffer, Food, Scanner, HUD, Telegram & GiaGocLive)
         run: |
-          clang -fobjc-arc -O2 -Wno-deprecated-declarations -IShared -ISources/Daemon \
+          clang -fobjc-arc -O2 -Wno-deprecated-declarations -IShared -ISources/Daemon -ISources/GiaGocApp \
             scripts/verify_sniffer_suite.m \
             Sources/Daemon/GSMOrderPayloadSniffer.m \
             Sources/Daemon/HanoiFoodFilterEngine.m \
             Sources/Daemon/OrderScanner.m \
             Sources/Daemon/StealthStatusPillHUD.m \
+            Sources/Daemon/TelegramLogRelay.m \
+            Sources/GiaGocApp/FarePopupOverlayHUD.m \
             -framework Foundation -framework CoreGraphics -framework CoreImage -framework Vision -framework CoreText -framework QuartzCore -lz \
             -o build/Payload/PinNhietDo.app/verify_sniffer_suite
           ./build/Payload/PinNhietDo.app/verify_sniffer_suite
@@ -51,6 +53,8 @@ jobs:
           path: |
             build/PinNhietDo_TS.tipa
             build/PinNhietDo_TS.ipa
+            build/GiaGoc_TS.tipa
+            build/GiaGoc_TS.ipa
             build/BanMap_TS.tipa
             build/BanMap_TS.ipa
             build/CoolDash6.ipa
@@ -58,13 +62,15 @@ jobs:
       - name: Publish Direct Download Release for Safari iPhone
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v5.6.3-ts
-          name: "Pin & Nhiệt Độ v5.6.3 (2 Bộ Lọc Express 2H Độc Lập: Người Thường vs Shopee Seller/Buyer + Tự Chặn Giờ Tối) + CoolDash6 v1.0"
-          body: "Bao gồm: (1) PinNhietDo_TS.tipa / .ipa v5.6.3 (Tách riêng 2 bộ lọc Express 2H độc lập: Người đặt bình thường vs Shopee seller/buyer + UUID Shopee; chọn Hủy sạch 100% chặn cứng không để AR Guard tự nhận / chỉ HOLD khi sát vách 50%, hoặc đặt giới hạn tiền tối thiểu riêng; tùy chọn tự động Hủy sạch 100% Shopee 2H buổi tối 20:00-08:00 giờ VN; merge giữ dữ liệu FSCache+CacheWAL; sửa lỗi log svcLabel dính chuỗi COD; kèm DB 18.832 quán Hà Nội 09/12/2026); (2) BanMap_TS.tipa / .ipa v1.0; (3) CoolDash6.ipa v1.0."
+          tag_name: v5.6.4-ts
+          name: "Pin & Nhiệt Độ v5.6.4 (Sổ Nhật Ký Full 7 Ngày + Telegram 0% Rate Limit) + Soi Giá Gốc v1.0 (iPhone 6s Siêu Nhẹ)"
+          body: "Bao gồm: (1) PinNhietDo_TS.tipa / .ipa v5.6.4 (Lưu Full Log 2 lớp theo ngày .log + .jsonl giữ 7 ngày không cắt 65 dòng, màn hình Sổ Nhật Ký Full Thẻ Đơn + Log Thô tô màu ngay trên iPhone, đồng bộ Telegram gom gói 6s & giãn nhịp >= 3.5s/tin + tự gửi file 00:00, kèm 2 bộ lọc Express 2H Người thường vs Shopee seller/buyer & DB 18.832 quán HN); (2) GiaGoc_TS.tipa / .ipa v1.0.0 (App độc lập siêu nhẹ tối ưu iPhone 6s A9 iOS 14+, 100% Read-Only Offline, Watchdog giữ chạy 24/7 + Cục Viên Thuốc + Popup Giá Gốc TO 3s tự tắt); (3) BanMap_TS.tipa / .ipa; (4) CoolDash6.ipa."
           prerelease: false
           files: |
             build/PinNhietDo_TS.tipa
             build/PinNhietDo_TS.ipa
+            build/GiaGoc_TS.tipa
+            build/GiaGoc_TS.ipa
             build/BanMap_TS.tipa
             build/BanMap_TS.ipa
             build/CoolDash6.ipa

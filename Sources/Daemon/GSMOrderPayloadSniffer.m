@@ -133,10 +133,15 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
     return (b >= 0x20 && b <= 0x7E) || b == '\n' || b == '\r' || b == '\t' || (b >= 0x80 && b <= 0xF4);
 }
 
+#ifdef GIAGOC_ULTRA_LITE
+#define kMaxOrderJSONBytes    (48 * 1024)
+#define kMaxDiskTailReadBytes (128 * 1024)
+#else
 #define kHeapScanChunkBytes   (64 * 1024)
 #define kHeapScanOverlap      (8 * 1024)
 #define kMaxOrderJSONBytes    (48 * 1024)
 #define kMaxDiskTailReadBytes (256 * 1024)
+#endif
 
 @implementation GSMOrderPayloadSniffer {
     NSLock *_lock;
@@ -198,7 +203,11 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
         _fileStatCache      = [NSMutableDictionary dictionaryWithCapacity:128];
         _fileLastSizeMap    = [NSMutableDictionary dictionaryWithCapacity:64];
         _deniedTaskForPid   = 0;
+#ifdef GIAGOC_ULTRA_LITE
+        _reusableScanBuf    = NULL;
+#else
         _reusableScanBuf    = (uint8_t *)malloc(kHeapScanChunkBytes + kHeapScanOverlap + 64);
+#endif
         _reusableFileBuf    = (uint8_t *)malloc(kMaxDiskTailReadBytes + 64);
         _kqueueMonitorRunning = NO;
         _kqueueFd           = -1;
@@ -1935,6 +1944,10 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
 - (void)scanDriverProcessHeapWithConfig:(FilterConfig *)config
                             targetULIDs:(NSArray<NSString *> *)targetULIDs
                          intoCandidates:(NSMutableArray<GSMSniffedOrder *> *)candidates {
+#ifdef GIAGOC_ULTRA_LITE
+    (void)config; (void)targetULIDs; (void)candidates;
+    return;
+#else
     if (!_reusableScanBuf) return;
 
     static task_for_pid_f sTaskForPid = NULL;
@@ -2062,6 +2075,7 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
     } @finally {
         mach_port_deallocate(mach_task_self(), task);
     }
+#endif
 }
 
 #pragma mark - Caching & 3-Lock Verification
@@ -2137,6 +2151,14 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
         }
     }
     _latestSniffedOrder = ord;
+}
+
+- (GSMSniffedOrder *)cachedOrderForId:(NSString *)orderId {
+    if (!orderId || orderId.length == 0) return nil;
+    [_lock lock];
+    GSMSniffedOrder *found = _parsedOrderCache[orderId];
+    [_lock unlock];
+    return found;
 }
 
 - (void)addSingleIdToHandledSet:(NSString *)uid {

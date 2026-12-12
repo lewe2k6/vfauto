@@ -449,6 +449,12 @@ NSString *sanitizeBarkKeyOrURL(NSString *rawInput) {
         _mapRelayBarkKey          = @"";
         _mapRelayReturnToDriver   = YES;
 
+        _telegramLogEnabled        = NO;
+        _telegramBotToken          = @"";
+        _telegramChatId            = @"";
+        _telegramLogMode           = 1;
+        _telegramAutoSendDailyFile = YES;
+
         _coordMode                = CoordModeAutoOCRWithOffset;
         _closeXRatio              = 0.903; // 338.6 / 375.0 measured on iPhone 8
         _closeOffsetX             = 0.0;
@@ -582,6 +588,19 @@ NSString *sanitizeBarkKeyOrURL(NSString *rawInput) {
         cfg.mapRelayBarkKey = sanitizeBarkKeyOrURL(dict[@"mapRelayBarkKey"]);
     }
     if (dict[@"mapRelayReturnToDriver"]) cfg.mapRelayReturnToDriver = [dict[@"mapRelayReturnToDriver"] boolValue];
+
+    if (dict[@"telegramLogEnabled"])        cfg.telegramLogEnabled        = [dict[@"telegramLogEnabled"] boolValue];
+    if ([dict[@"telegramBotToken"] isKindOfClass:[NSString class]]) {
+        cfg.telegramBotToken = [dict[@"telegramBotToken"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    }
+    if ([dict[@"telegramChatId"] isKindOfClass:[NSString class]]) {
+        cfg.telegramChatId = [dict[@"telegramChatId"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    }
+    if (dict[@"telegramLogMode"]) {
+        NSInteger tm = [dict[@"telegramLogMode"] integerValue];
+        cfg.telegramLogMode = (tm == 0) ? 0 : 1;
+    }
+    if (dict[@"telegramAutoSendDailyFile"]) cfg.telegramAutoSendDailyFile = [dict[@"telegramAutoSendDailyFile"] boolValue];
 
     BOOL generatedNewTopic = NO;
     if (cfg.mapRelayTopic.length < 4) {
@@ -739,6 +758,12 @@ NSString *sanitizeBarkKeyOrURL(NSString *rawInput) {
         @"mapRelayTopic":            cleanTopic,
         @"mapRelayBarkKey":          sanitizeBarkKeyOrURL(self.mapRelayBarkKey) ?: @"",
         @"mapRelayReturnToDriver":   @(self.mapRelayReturnToDriver),
+
+        @"telegramLogEnabled":        @(self.telegramLogEnabled),
+        @"telegramBotToken":          [(self.telegramBotToken ?: @"") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]],
+        @"telegramChatId":            [(self.telegramChatId ?: @"") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]],
+        @"telegramLogMode":           @(self.telegramLogMode == 0 ? 0 : 1),
+        @"telegramAutoSendDailyFile": @(self.telegramAutoSendDailyFile),
 
         @"coordMode":                @(self.coordMode),
         @"closeXRatio":              @(self.closeXRatio),
@@ -2182,7 +2207,137 @@ void stopFilterDaemon(void) {
     }
 }
 
-#pragma mark - Logging & Haptics
+#pragma mark - Logging, Full Daily Storage (.log + .jsonl) & Haptics
+
+static DaemonLogLineSinkBlock sDaemonLogLineSink = nil;
+static NSString *sLastPrunedDailyLogYMD = nil;
+
+static dispatch_queue_t sharedDailyLogQueue(void) {
+    static dispatch_queue_t sLogQueue = nil;
+    static dispatch_once_t sLogOnce;
+    dispatch_once(&sLogOnce, ^{
+        sLogQueue = dispatch_queue_create("com.vn.utility.batterycheck.logq", DISPATCH_QUEUE_SERIAL);
+    });
+    return sLogQueue;
+}
+
+static void ensureDailyLogsDirectoryExistsLocked(void) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    BOOL isDir = NO;
+    if (![fm fileExistsAtPath:kDailyLogsDirPath isDirectory:&isDir] || !isDir) {
+        [fm createDirectoryAtPath:kDailyLogsDirPath
+      withIntermediateDirectories:YES
+                       attributes:@{
+                           NSFilePosixPermissions: @(0777),
+                           NSFileProtectionKey: NSFileProtectionNone
+                       }
+                            error:nil];
+        chmod([kDailyLogsDirPath fileSystemRepresentation], 0777);
+    }
+}
+
+static void appendUTF8LineFastLocked(NSString *lineWithNewline, NSString *filePath) {
+    if (!lineWithNewline || lineWithNewline.length == 0 || !filePath || filePath.length == 0) return;
+    ensureDailyLogsDirectoryExistsLocked();
+    const char *cPath = [filePath fileSystemRepresentation];
+    if (!cPath) return;
+    int fd = open(cPath, O_WRONLY | O_CREAT | O_APPEND, 0666);
+    if (fd < 0) return;
+    NSData *utf8 = [lineWithNewline dataUsingEncoding:NSUTF8StringEncoding];
+    if (utf8.length > 0) {
+        const uint8_t *bytes = (const uint8_t *)utf8.bytes;
+        size_t rem = utf8.length;
+        while (rem > 0) {
+            ssize_t w = write(fd, bytes, rem);
+            if (w <= 0) break;
+            bytes += w;
+            rem -= (size_t)w;
+        }
+    }
+    fchmod(fd, 0666);
+    close(fd);
+    [[NSFileManager defaultManager] setAttributes:@{NSFileProtectionKey: NSFileProtectionNone}
+                                     ofItemAtPath:filePath
+                                            error:nil];
+}
+
+static NSString *sanitizedDateYMDOrToday(NSString *dateYMD) {
+    if (dateYMD && dateYMD.length == 10) {
+        NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:@"0123456789-"];
+        if ([[dateYMD stringByTrimmingCharactersInSet:allowed] length] == 0) {
+            return dateYMD;
+        }
+    }
+    return LocalCalendarDateYMDForEpoch(0.0, nil);
+}
+
+NSString *dailyFullLogFilePathForDateYMD(NSString *dateYMD) {
+    NSString *ymd = sanitizedDateYMDOrToday(dateYMD);
+    return [kDailyLogsDirPath stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.log", ymd]];
+}
+
+NSString *dailyOrderJSONLFilePathForDateYMD(NSString *dateYMD) {
+    NSString *ymd = sanitizedDateYMDOrToday(dateYMD);
+    return [kDailyLogsDirPath stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.jsonl", ymd]];
+}
+
+void pruneOldDailyLogsKeepingDays(NSInteger keepDays) {
+    NSInteger keep = MAX(1, MIN(30, keepDays));
+    dispatch_sync(sharedDailyLogQueue(), ^{
+        ensureDailyLogsDirectoryExistsLocked();
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:kDailyLogsDirPath error:nil];
+        if (items.count == 0) return;
+        NSMutableSet<NSString *> *dates = [NSMutableSet set];
+        for (NSString *fn in items) {
+            if (fn.length >= 14 && ([fn hasSuffix:@".log"] || [fn hasSuffix:@".jsonl"])) {
+                NSString *stem = [fn substringToIndex:10];
+                [dates addObject:stem];
+            }
+        }
+        NSArray<NSString *> *sortedDesc = [[dates allObjects] sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+            return [b compare:a];
+        }];
+        if ((NSInteger)sortedDesc.count <= keep) return;
+        NSSet<NSString *> *keepSet = [NSSet setWithArray:[sortedDesc subarrayWithRange:NSMakeRange(0, (NSUInteger)keep)]];
+        for (NSString *fn in items) {
+            if (fn.length >= 14 && ([fn hasSuffix:@".log"] || [fn hasSuffix:@".jsonl"])) {
+                NSString *stem = [fn substringToIndex:10];
+                if (![keepSet containsObject:stem]) {
+                    [fm removeItemAtPath:[kDailyLogsDirPath stringByAppendingPathComponent:fn] error:nil];
+                }
+            }
+        }
+    });
+}
+
+NSArray<NSString *> *listAvailableDailyLogDateYMDs(void) {
+    __block NSArray<NSString *> *result = nil;
+    dispatch_sync(sharedDailyLogQueue(), ^{
+        ensureDailyLogsDirectoryExistsLocked();
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:kDailyLogsDirPath error:nil];
+        NSMutableSet<NSString *> *dates = [NSMutableSet set];
+        NSString *today = LocalCalendarDateYMDForEpoch(0.0, nil);
+        if (today.length == 10) [dates addObject:today];
+        for (NSString *fn in items) {
+            if (fn.length >= 14 && ([fn hasSuffix:@".log"] || [fn hasSuffix:@".jsonl"])) {
+                NSString *stem = [fn substringToIndex:10];
+                if (stem.length == 10) [dates addObject:stem];
+            }
+        }
+        result = [[dates allObjects] sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+            return [b compare:a];
+        }];
+    });
+    return result ?: @[];
+}
+
+void setDaemonLogLineSink(DaemonLogLineSinkBlock sink) {
+    dispatch_sync(sharedDailyLogQueue(), ^{
+        sDaemonLogLineSink = [sink copy];
+    });
+}
 
 void appendDaemonLog(NSString *format, ...) {
     va_list args;
@@ -2190,18 +2345,35 @@ void appendDaemonLog(NSString *format, ...) {
     NSString *msg = [[NSString alloc] initWithFormat:format arguments:args];
     va_end(args);
 
-    static dispatch_queue_t sLogQueue = nil;
     static NSDateFormatter *sDateFmt  = nil;
-    static dispatch_once_t sLogOnce;
-    dispatch_once(&sLogOnce, ^{
-        sLogQueue = dispatch_queue_create("com.vn.utility.batterycheck.logq", DISPATCH_QUEUE_SERIAL);
+    static dispatch_once_t sFmtOnce;
+    dispatch_once(&sFmtOnce, ^{
         sDateFmt  = [[NSDateFormatter alloc] init];
         sDateFmt.dateFormat = @"HH:mm:ss";
     });
 
-    dispatch_sync(sLogQueue, ^{
-        NSString *line = [NSString stringWithFormat:@"[%@] %@", [sDateFmt stringFromDate:[NSDate date]], msg];
+    __block NSString *formattedLine = nil;
+    __block DaemonLogLineSinkBlock sinkCopy = nil;
+    __block BOOL needsPrune = NO;
+    dispatch_sync(sharedDailyLogQueue(), ^{
+        double nowEpoch = [[NSDate date] timeIntervalSince1970];
+        sDateFmt.timeZone = [NSTimeZone systemTimeZone] ?: [NSTimeZone timeZoneForSecondsFromGMT:(7 * 3600)];
+        NSString *line = [NSString stringWithFormat:@"[%@] %@", [sDateFmt stringFromDate:[NSDate dateWithTimeIntervalSince1970:nowEpoch]], msg];
+        formattedLine = line;
+        sinkCopy = sDaemonLogLineSink;
 
+        // 1. Append FULL untruncated line into daily file (O_APPEND, <0.1ms, never capped at 65 lines)
+        NSString *todayYMD = LocalCalendarDateYMDForEpoch(nowEpoch, nil);
+        if (todayYMD.length == 10) {
+            NSString *dailyPath = dailyFullLogFilePathForDateYMD(todayYMD);
+            appendUTF8LineFastLocked([line stringByAppendingString:@"\n"], dailyPath);
+            if (![sLastPrunedDailyLogYMD isEqualToString:todayYMD]) {
+                sLastPrunedDailyLogYMD = todayYMD;
+                needsPrune = YES;
+            }
+        }
+
+        // 2. Maintain legacy 65-line preview file for instant lightweight preview box
         NSString *existing = [NSString stringWithContentsOfFile:kDaemonLogPath encoding:NSUTF8StringEncoding error:nil];
         NSMutableArray<NSString *> *lines = existing
             ? [[existing componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]] mutableCopy]
@@ -2216,6 +2388,78 @@ void appendDaemonLog(NSString *format, ...) {
         NSString *joined = [lines componentsJoinedByString:@"\n"];
         writeStringUnprotectedAtomically(joined, kDaemonLogPath);
     });
+
+    if (needsPrune) {
+        pruneOldDailyLogsKeepingDays(7);
+    }
+    if (sinkCopy && formattedLine.length > 0) {
+        sinkCopy(formattedLine);
+    }
+}
+
+void appendStructuredOrderLogRecord(NSDictionary *recordDict) {
+    if (![recordDict isKindOfClass:[NSDictionary class]] || recordDict.count == 0) return;
+    double ts = [recordDict[@"ts"] respondsToSelector:@selector(doubleValue)]
+        ? [recordDict[@"ts"] doubleValue]
+        : [[NSDate date] timeIntervalSince1970];
+    if (ts <= 0.0) ts = [[NSDate date] timeIntervalSince1970];
+    NSString *dateYMD = [recordDict[@"dateYMD"] isKindOfClass:[NSString class]] && [(NSString *)recordDict[@"dateYMD"] length] == 10
+        ? recordDict[@"dateYMD"]
+        : LocalCalendarDateYMDForEpoch(ts, nil);
+
+    NSError *err = nil;
+    NSData *jsonData = [NSJSONSerialization dataWithJSONObject:recordDict options:0 error:&err];
+    if (!jsonData || err) return;
+    NSString *jsonLine = [[NSString alloc] initWithData:jsonData encoding:NSUTF8StringEncoding];
+    if (!jsonLine || jsonLine.length == 0) return;
+    jsonLine = [[jsonLine stringByReplacingOccurrencesOfString:@"\n" withString:@" "] stringByAppendingString:@"\n"];
+
+    dispatch_sync(sharedDailyLogQueue(), ^{
+        NSString *jsonlPath = dailyOrderJSONLFilePathForDateYMD(dateYMD);
+        appendUTF8LineFastLocked(jsonLine, jsonlPath);
+    });
+}
+
+NSArray<NSDictionary *> *loadStructuredOrderLogsForDateYMD(NSString *dateYMD) {
+    NSString *path = dailyOrderJSONLFilePathForDateYMD(dateYMD);
+    NSString *raw = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    if (!raw || raw.length == 0) return @[];
+    NSArray<NSString *> *lines = [raw componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]];
+    NSMutableArray<NSDictionary *> *out = [NSMutableArray arrayWithCapacity:lines.count];
+    for (NSString *ln in lines) {
+        if (ln.length < 2) continue;
+        NSData *d = [ln dataUsingEncoding:NSUTF8StringEncoding];
+        if (!d) continue;
+        id obj = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+        if ([obj isKindOfClass:[NSDictionary class]]) {
+            [out addObject:(NSDictionary *)obj];
+        }
+    }
+    return [out copy];
+}
+
+NSArray<NSString *> *loadRawFullLogLinesForDateYMD(NSString *dateYMD) {
+    NSString *path = dailyFullLogFilePathForDateYMD(dateYMD);
+    NSString *raw = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil];
+    if ((!raw || raw.length == 0) && [sanitizedDateYMDOrToday(dateYMD) isEqualToString:LocalCalendarDateYMDForEpoch(0.0, nil)]) {
+        raw = [NSString stringWithContentsOfFile:kDaemonLogPath encoding:NSUTF8StringEncoding error:nil];
+    }
+    if (!raw || raw.length == 0) return @[];
+    NSMutableArray<NSString *> *lines = [[raw componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]] mutableCopy];
+    [lines removeObject:@""];
+    return [lines copy];
+}
+
+void clearDailyLogsForDateYMD(NSString *dateYMD) {
+    NSString *ymd = sanitizedDateYMDOrToday(dateYMD);
+    dispatch_sync(sharedDailyLogQueue(), ^{
+        NSFileManager *fm = [NSFileManager defaultManager];
+        [fm removeItemAtPath:dailyFullLogFilePathForDateYMD(ymd) error:nil];
+        [fm removeItemAtPath:dailyOrderJSONLFilePathForDateYMD(ymd) error:nil];
+        if ([ymd isEqualToString:LocalCalendarDateYMDForEpoch(0.0, nil)]) {
+            writeStringUnprotectedAtomically(@"", kDaemonLogPath);
+        }
+    });
 }
 
 NSString *readDaemonLogs(void) {
@@ -2227,7 +2471,7 @@ NSString *readDaemonLogs(void) {
 }
 
 void clearDaemonLogs(void) {
-    writeStringUnprotectedAtomically(@"", kDaemonLogPath);
+    clearDailyLogsForDateYMD(LocalCalendarDateYMDForEpoch(0.0, nil));
 }
 
 void triggerHapticFeedback(BOOL isAccept) {

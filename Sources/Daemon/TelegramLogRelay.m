@@ -1,0 +1,578 @@
+#import "TelegramLogRelay.h"
+
+static const double kTelegramMinSpacingSec      = 3.5;   // <= 17 msg/min (safe for BOTH 20/min Group & 1/s DM)
+static const double kTelegramBatchWindowSec     = 6.0;   // Coalesce system log lines for 6 seconds into 1 message
+static const NSUInteger kTelegramMaxChunkChars  = 3600;  // Safe margin below Telegram's 4096-char limit
+static const NSUInteger kTelegramAutoDocBytes   = 12288; // > 12 KB queued backlog -> pack into 1 sendDocument .txt!
+static const NSUInteger kTelegramMaxQueueItems  = 600;   // RAM ceiling when offline for long periods
+
+@implementation TelegramLogRelay {
+    dispatch_queue_t _queue;
+    NSURLSession *_session;
+
+    BOOL _enabled;
+    NSString *_botToken;
+    NSString *_chatId;
+    NSInteger _logMode;
+
+    NSMutableArray<NSString *> *_pendingOrderCards;
+    NSMutableArray<NSString *> *_pendingSystemLines;
+    NSUInteger _pendingSystemBytes;
+
+    BOOL _inFlight;
+    BOOL _flushTimerArmed;
+    double _lastSendEpoch;
+    double _backoffUntilEpoch;
+}
+
++ (instancetype)sharedRelay {
+    static TelegramLogRelay *inst = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        inst = [[TelegramLogRelay alloc] init];
+    });
+    return inst;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _queue = dispatch_queue_create("com.vn.utility.batterycheck.tgrelay", DISPATCH_QUEUE_SERIAL);
+        NSURLSessionConfiguration *sc = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        sc.URLCache = nil;
+        sc.HTTPCookieStorage = nil;
+        sc.HTTPMaximumConnectionsPerHost = 1;
+        sc.timeoutIntervalForRequest = 15.0;
+        sc.timeoutIntervalForResource = 30.0;
+        _session = [NSURLSession sessionWithConfiguration:sc];
+
+        _pendingOrderCards  = [NSMutableArray arrayWithCapacity:16];
+        _pendingSystemLines = [NSMutableArray arrayWithCapacity:64];
+        _pendingSystemBytes = 0;
+        _logMode            = 1;
+    }
+    return self;
+}
+
++ (NSString *)escapeHTML:(NSString *)raw {
+    if (!raw || raw.length == 0) return @"";
+    NSMutableString *s = [raw mutableCopy];
+    [s replaceOccurrencesOfString:@"&" withString:@"&amp;" options:0 range:NSMakeRange(0, s.length)];
+    [s replaceOccurrencesOfString:@"<" withString:@"&lt;"  options:0 range:NSMakeRange(0, s.length)];
+    [s replaceOccurrencesOfString:@">" withString:@"&gt;"  options:0 range:NSMakeRange(0, s.length)];
+    return [s copy];
+}
+
++ (NSString *)formatVNDShort:(NSInteger)vnd {
+    if (vnd <= 0) return @"0đ";
+    NSString *digits = [NSString stringWithFormat:@"%ld", (long)vnd];
+    NSMutableString *out = [NSMutableString string];
+    NSInteger len = (NSInteger)digits.length;
+    for (NSInteger i = 0; i < len; i++) {
+        if (i > 0 && ((len - i) % 3 == 0)) [out appendString:@"."];
+        [out appendFormat:@"%C", [digits characterAtIndex:(NSUInteger)i]];
+    }
+    [out appendString:@"đ"];
+    return out;
+}
+
++ (NSString *)formatOrderCardHTMLFromRecord:(NSDictionary *)rec {
+    if (![rec isKindOfClass:[NSDictionary class]]) return @"";
+    NSString *action   = [rec[@"action"] isKindOfClass:[NSString class]] ? rec[@"action"] : @"INFO";
+    NSString *timeStr  = [rec[@"timeStr"] isKindOfClass:[NSString class]] ? rec[@"timeStr"] : @"";
+    NSString *service  = [rec[@"service"] isKindOfClass:[NSString class]] ? rec[@"service"] : @"Xanh SM";
+    NSString *source   = [rec[@"source"] isKindOfClass:[NSString class]] ? rec[@"source"] : @"";
+    NSString *orderId  = [rec[@"orderId"] isKindOfClass:[NSString class]] ? rec[@"orderId"] : @"";
+    NSInteger origFare = [rec[@"origFare"] respondsToSelector:@selector(integerValue)] ? [rec[@"origFare"] integerValue] : 0;
+    NSInteger payFare  = [rec[@"payFare"] respondsToSelector:@selector(integerValue)] ? [rec[@"payFare"] integerValue] : 0;
+    NSInteger discount = [rec[@"discount"] respondsToSelector:@selector(integerValue)] ? [rec[@"discount"] integerValue] : 0;
+    double pKm         = [rec[@"pickupKm"] respondsToSelector:@selector(doubleValue)] ? [rec[@"pickupKm"] doubleValue] : 0.0;
+    double dKm         = [rec[@"deliveryKm"] respondsToSelector:@selector(doubleValue)] ? [rec[@"deliveryKm"] doubleValue] : 0.0;
+    NSString *pName    = [rec[@"pickupName"] isKindOfClass:[NSString class]] ? rec[@"pickupName"] : @"";
+    NSString *pAddr    = [rec[@"pickupAddr"] isKindOfClass:[NSString class]] ? rec[@"pickupAddr"] : @"";
+    NSString *dName    = [rec[@"dropoffName"] isKindOfClass:[NSString class]] ? rec[@"dropoffName"] : @"";
+    NSString *dAddr    = [rec[@"dropoffAddr"] isKindOfClass:[NSString class]] ? rec[@"dropoffAddr"] : @"";
+    NSString *notes    = [rec[@"notes"] isKindOfClass:[NSString class]] ? rec[@"notes"] : @"";
+    NSString *partner  = [rec[@"partnerId"] isKindOfClass:[NSString class]] ? rec[@"partnerId"] : @"";
+    NSString *reason   = [rec[@"reason"] isKindOfClass:[NSString class]] ? rec[@"reason"] : @"";
+
+    NSString *badge = @"ℹ️ ĐƠN";
+    if ([action isEqualToString:@"ACCEPT"])          badge = @"✅ ĐỚP CHUYẾN";
+    else if ([action isEqualToString:@"AR_ACCEPT"])  badge = @"⚡ CỨU AR — NHẬN";
+    else if ([action isEqualToString:@"REJECT"])     badge = @"❌ HỦY [X]";
+    else if ([action isEqualToString:@"HOLD_50"])    badge = @"🛡 VÁCH 50% — DỪNG TỰ CHỌN";
+    else if ([action isEqualToString:@"SKIP"])       badge = @"⏸ BỎ QUA";
+
+    NSMutableString *html = [NSMutableString stringWithCapacity:512];
+    [html appendFormat:@"<b>%@</b>  •  <b>%@</b>", badge, [self escapeHTML:service]];
+    if (timeStr.length > 0) {
+        [html appendFormat:@"  <code>[%@]</code>", [self escapeHTML:timeStr]];
+    }
+    if (source.length > 0) {
+        [html appendFormat:@" <i>(%@)</i>", [self escapeHTML:source]];
+    }
+    [html appendString:@"\n"];
+
+    if (origFare > 0) {
+        [html appendFormat:@"💰 <b>Giá gốc: %@</b>", [self formatVNDShort:origFare]];
+        if (discount >= 1000 && payFare > 0 && payFare < origFare) {
+            [html appendFormat:@" (Khách trả %@ • Mã -%@)",
+             [self formatVNDShort:payFare], [self formatVNDShort:discount]];
+        }
+        [html appendString:@"\n"];
+    }
+    if (pKm > 0.05 || dKm > 0.05) {
+        [html appendFormat:@"📍 Đón: <b>%.1f km</b>  |  Giao: <b>%.1f km</b>\n", pKm, dKm];
+    }
+    if (pName.length > 0 || dName.length > 0) {
+        [html appendFormat:@"👤 <b>%@</b> → <b>%@</b>\n",
+         [self escapeHTML:(pName.length > 0 ? pName : @"-")],
+         [self escapeHTML:(dName.length > 0 ? dName : @"-")]];
+    }
+    if (pAddr.length > 0) {
+        [html appendFormat:@"🟢 Nhận: %@\n", [self escapeHTML:pAddr]];
+    }
+    if (dAddr.length > 0) {
+        [html appendFormat:@"🔵 Giao: %@\n", [self escapeHTML:dAddr]];
+    }
+    if (notes.length > 0) {
+        NSString *trimNotes = (notes.length > 220) ? [[notes substringToIndex:220] stringByAppendingString:@"..."] : notes;
+        [html appendFormat:@"📝 Ghi chú: <i>%@</i>\n", [self escapeHTML:trimNotes]];
+    }
+    if (partner.length > 0) {
+        [html appendFormat:@"🏷 Partner: <code>%@</code>\n", [self escapeHTML:partner]];
+    }
+    if (reason.length > 0) {
+        [html appendFormat:@"🔎 Lý do: %@", [self escapeHTML:reason]];
+    }
+    if (orderId.length >= 8) {
+        NSString *tail = [orderId substringFromIndex:(orderId.length - 8)];
+        [html appendFormat:@"\n<code>ID:...%@</code>", [self escapeHTML:tail]];
+    }
+    return [html copy];
+}
+
++ (NSArray<NSString *> *)buildBatchedPreHTMLChunksFromLines:(NSArray<NSString *> *)lines
+                                               maxChunkChars:(NSUInteger)maxChars {
+    if (!lines || lines.count == 0) return @[];
+    NSUInteger limit = (maxChars >= 256 && maxChars <= 3900) ? maxChars : kTelegramMaxChunkChars;
+    NSUInteger innerLimit = (limit > 24) ? (limit - 16) : 240; // Reserve space for <pre>...</pre>
+
+    NSMutableArray<NSString *> *chunks = [NSMutableArray array];
+    NSMutableString *cur = [NSMutableString string];
+
+    for (NSString *rawLine in lines) {
+        NSString *esc = [self escapeHTML:rawLine ?: @""];
+        if (esc.length == 0) continue;
+        if (esc.length > innerLimit) {
+            esc = [[esc substringToIndex:(innerLimit - 3)] stringByAppendingString:@"..."];
+        }
+        NSUInteger addLen = (cur.length > 0 ? 1 : 0) + esc.length;
+        if (cur.length > 0 && (cur.length + addLen) > innerLimit) {
+            [chunks addObject:[NSString stringWithFormat:@"<pre>%@</pre>", cur]];
+            [cur setString:@""];
+        }
+        if (cur.length > 0) [cur appendString:@"\n"];
+        [cur appendString:esc];
+    }
+    if (cur.length > 0) {
+        [chunks addObject:[NSString stringWithFormat:@"<pre>%@</pre>", cur]];
+    }
+    return [chunks copy];
+}
+
++ (double)computeNextDelayWithLastSendEpoch:(double)lastSendEpoch
+                                   nowEpoch:(double)nowEpoch
+                              retryAfterSec:(double)retryAfterSec {
+    double spacingWait = 0.0;
+    if (lastSendEpoch > 0.0) {
+        double elapsed = nowEpoch - lastSendEpoch;
+        if (elapsed < kTelegramMinSpacingSec) {
+            spacingWait = kTelegramMinSpacingSec - elapsed;
+        }
+    }
+    double retryWait = (retryAfterSec > 0.0) ? (retryAfterSec + 1.0) : 0.0;
+    return fmax(spacingWait, retryWait);
+}
+
++ (double)parseRetryAfterFromResponseData:(NSData *)data {
+    if (!data || data.length == 0) return 0.0;
+    id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![obj isKindOfClass:[NSDictionary class]]) return 0.0;
+    NSDictionary *params = [obj[@"parameters"] isKindOfClass:[NSDictionary class]] ? obj[@"parameters"] : nil;
+    if (params && [params[@"retry_after"] respondsToSelector:@selector(doubleValue)]) {
+        double ra = [params[@"retry_after"] doubleValue];
+        if (isfinite(ra) && ra > 0.0 && ra <= 300.0) return ra;
+    }
+    return 0.0;
+}
+
+- (void)updateWithConfig:(FilterConfig *)config {
+    BOOL en = config ? config.telegramLogEnabled : NO;
+    NSString *tok = config.telegramBotToken ? [config.telegramBotToken stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+    NSString *cid = config.telegramChatId ? [config.telegramChatId stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+    NSInteger mode = config ? config.telegramLogMode : 1;
+
+    dispatch_async(_queue, ^{
+        self->_enabled  = en;
+        self->_botToken = tok;
+        self->_chatId   = cid;
+        self->_logMode  = (mode == 0) ? 0 : 1;
+        if (self->_enabled && self->_botToken.length >= 15 && self->_chatId.length >= 2) {
+            [self schedulePumpLockedAfter:0.5];
+        }
+    });
+}
+
+- (void)enqueueSystemLogLine:(NSString *)formattedLine {
+    if (!formattedLine || formattedLine.length == 0) return;
+    NSString *lineCopy = [formattedLine copy];
+    dispatch_async(_queue, ^{
+        if (!self->_enabled || self->_logMode != 1 || self->_botToken.length < 15 || self->_chatId.length < 2) {
+            return;
+        }
+        [self->_pendingSystemLines addObject:lineCopy];
+        self->_pendingSystemBytes += [lineCopy lengthOfBytesUsingEncoding:NSUTF8StringEncoding] + 1;
+        while (self->_pendingSystemLines.count > kTelegramMaxQueueItems) {
+            NSString *dropped = self->_pendingSystemLines.firstObject;
+            NSUInteger dBytes = [dropped lengthOfBytesUsingEncoding:NSUTF8StringEncoding] + 1;
+            self->_pendingSystemBytes = (self->_pendingSystemBytes > dBytes) ? (self->_pendingSystemBytes - dBytes) : 0;
+            [self->_pendingSystemLines removeObjectAtIndex:0];
+        }
+        double delay = (self->_pendingSystemBytes >= kTelegramAutoDocBytes) ? 0.5 : kTelegramBatchWindowSec;
+        [self schedulePumpLockedAfter:delay];
+    });
+}
+
+- (void)enqueueOrderCardRecord:(NSDictionary *)recordDict {
+    if (![recordDict isKindOfClass:[NSDictionary class]]) return;
+    NSString *cardHTML = [TelegramLogRelay formatOrderCardHTMLFromRecord:recordDict];
+    if (cardHTML.length == 0) return;
+    dispatch_async(_queue, ^{
+        if (!self->_enabled || self->_botToken.length < 15 || self->_chatId.length < 2) {
+            return;
+        }
+        [self->_pendingOrderCards addObject:cardHTML];
+        while (self->_pendingOrderCards.count > 40) {
+            [self->_pendingOrderCards removeObjectAtIndex:0];
+        }
+        [self schedulePumpLockedAfter:0.15];
+    });
+}
+
+- (void)flushNow {
+    dispatch_async(_queue, ^{
+        [self pumpQueueLocked];
+    });
+}
+
+- (void)schedulePumpLockedAfter:(double)delaySec {
+    if (_flushTimerArmed || _inFlight) return;
+    _flushTimerArmed = YES;
+    double safeDelay = fmax(0.1, delaySec);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(safeDelay * NSEC_PER_SEC)), _queue, ^{
+        self->_flushTimerArmed = NO;
+        [self pumpQueueLocked];
+    });
+}
+
+- (void)pumpQueueLocked {
+    if (_inFlight) return;
+    if (!_enabled || _botToken.length < 15 || _chatId.length < 2) return;
+    if (_pendingOrderCards.count == 0 && _pendingSystemLines.count == 0) return;
+
+    double now = [[NSDate date] timeIntervalSince1970];
+    double waitSpacing = [TelegramLogRelay computeNextDelayWithLastSendEpoch:_lastSendEpoch nowEpoch:now retryAfterSec:0.0];
+    double waitBackoff = (_backoffUntilEpoch > now) ? (_backoffUntilEpoch - now) : 0.0;
+    double waitNeed = fmax(waitSpacing, waitBackoff);
+    if (waitNeed > 0.05) {
+        [self schedulePumpLockedAfter:waitNeed];
+        return;
+    }
+
+    // Priority 1: Structured Order Cards
+    if (_pendingOrderCards.count > 0) {
+        NSString *cardHTML = _pendingOrderCards.firstObject;
+        [_pendingOrderCards removeObjectAtIndex:0];
+        _inFlight = YES;
+        _lastSendEpoch = now;
+        [self performHTTPMessageSendHTML:cardHTML botToken:_botToken chatId:_chatId completion:^(BOOL ok, double retryAfter, NSString *detail) {
+            dispatch_async(self->_queue, ^{
+                self->_inFlight = NO;
+                if (!ok && retryAfter > 0.0) {
+                    [self->_pendingOrderCards insertObject:cardHTML atIndex:0];
+                    self->_backoffUntilEpoch = [[NSDate date] timeIntervalSince1970] + retryAfter + 1.0;
+                    [self schedulePumpLockedAfter:(retryAfter + 1.0)];
+                } else {
+                    [self schedulePumpLockedAfter:kTelegramMinSpacingSec];
+                }
+            });
+        }];
+        return;
+    }
+
+    // Priority 2: System Log Backlog > 12 KB -> pack into 1 single sendDocument .txt!
+    if (_pendingSystemBytes >= kTelegramAutoDocBytes && _pendingSystemLines.count > 0) {
+        NSArray<NSString *> *batch = [_pendingSystemLines copy];
+        [_pendingSystemLines removeAllObjects];
+        _pendingSystemBytes = 0;
+
+        NSString *joined = [batch componentsJoinedByString:@"\n"];
+        NSData *fileData = [joined dataUsingEncoding:NSUTF8StringEncoding];
+        NSString *ymd = LocalCalendarDateYMDForEpoch(now, nil);
+        NSString *fname = [NSString stringWithFormat:@"PinNhietDo_Backlog_%@.txt", ymd];
+        NSString *cap = [NSString stringWithFormat:@"📦 Gộp %lu dòng log tồn đọng (tự đóng gói 1 file chống spam)", (unsigned long)batch.count];
+
+        _inFlight = YES;
+        _lastSendEpoch = now;
+        [self performHTTPDocumentData:fileData fileName:fname caption:cap botToken:_botToken chatId:_chatId completion:^(BOOL ok, double retryAfter, NSString *detail) {
+            dispatch_async(self->_queue, ^{
+                self->_inFlight = NO;
+                if (!ok && retryAfter > 0.0) {
+                    self->_backoffUntilEpoch = [[NSDate date] timeIntervalSince1970] + retryAfter + 1.0;
+                    [self schedulePumpLockedAfter:(retryAfter + 1.0)];
+                } else {
+                    [self schedulePumpLockedAfter:kTelegramMinSpacingSec];
+                }
+            });
+        }];
+        return;
+    }
+
+    // Priority 3: Regular Batched System Log (< 12 KB) -> take 1 HTML <pre> chunk <= 3600 chars
+    if (_pendingSystemLines.count > 0) {
+        NSArray<NSString *> *allChunks = [TelegramLogRelay buildBatchedPreHTMLChunksFromLines:_pendingSystemLines maxChunkChars:kTelegramMaxChunkChars];
+        // Pop only the lines that fit in the first chunk; simpler & atomic: pop all if 1 chunk, else split cleanly
+        NSString *firstChunk = allChunks.firstObject ?: @"";
+        if (allChunks.count <= 1) {
+            [_pendingSystemLines removeAllObjects];
+            _pendingSystemBytes = 0;
+        } else {
+            // Re-pack remaining chunks into _pendingOrderCards? Keep in _pendingSystemLines by taking prefix lines cleanly
+            NSMutableArray<NSString *> *taken = [NSMutableArray array];
+            NSUInteger accChars = 0;
+            while (_pendingSystemLines.count > 0) {
+                NSString *ln = _pendingSystemLines.firstObject;
+                NSString *esc = [TelegramLogRelay escapeHTML:ln];
+                NSUInteger need = esc.length + (taken.count > 0 ? 1 : 0);
+                if (taken.count > 0 && (accChars + need) > (kTelegramMaxChunkChars - 24)) break;
+                [taken addObject:ln];
+                accChars += need;
+                NSUInteger lb = [ln lengthOfBytesUsingEncoding:NSUTF8StringEncoding] + 1;
+                _pendingSystemBytes = (_pendingSystemBytes > lb) ? (_pendingSystemBytes - lb) : 0;
+                [_pendingSystemLines removeObjectAtIndex:0];
+            }
+            firstChunk = [TelegramLogRelay buildBatchedPreHTMLChunksFromLines:taken maxChunkChars:kTelegramMaxChunkChars].firstObject ?: firstChunk;
+        }
+
+        _inFlight = YES;
+        _lastSendEpoch = now;
+        [self performHTTPMessageSendHTML:firstChunk botToken:_botToken chatId:_chatId completion:^(BOOL ok, double retryAfter, NSString *detail) {
+            dispatch_async(self->_queue, ^{
+                self->_inFlight = NO;
+                if (!ok && retryAfter > 0.0) {
+                    self->_backoffUntilEpoch = [[NSDate date] timeIntervalSince1970] + retryAfter + 1.0;
+                    [self schedulePumpLockedAfter:(retryAfter + 1.0)];
+                } else {
+                    [self schedulePumpLockedAfter:kTelegramMinSpacingSec];
+                }
+            });
+        }];
+    }
+}
+
+- (void)performHTTPMessageSendHTML:(NSString *)html
+                          botToken:(NSString *)botToken
+                            chatId:(NSString *)chatId
+                        completion:(void (^)(BOOL ok, double retryAfter, NSString *detail))completion {
+    NSString *urlStr = [NSString stringWithFormat:@"https://api.telegram.org/bot%@/sendMessage", botToken];
+    NSURL *url = [NSURL URLWithString:urlStr];
+    if (!url) {
+        if (completion) completion(NO, 0.0, @"URL Bot Token không hợp lệ");
+        return;
+    }
+    NSDictionary *bodyObj = @{
+        @"chat_id": chatId,
+        @"text": html ?: @"",
+        @"parse_mode": @"HTML",
+        @"disable_web_page_preview": @YES
+    };
+    NSData *bodyData = [NSJSONSerialization dataWithJSONObject:bodyObj options:0 error:nil];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+    req.HTTPMethod = @"POST";
+    [req setValue:@"application/json; charset=utf-8" forHTTPHeaderField:@"Content-Type"];
+    req.HTTPBody = bodyData;
+
+    [[_session dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        if (err) {
+            if (completion) completion(NO, 0.0, err.localizedDescription ?: @"Lỗi mạng");
+            return;
+        }
+        NSInteger code = [(NSHTTPURLResponse *)resp statusCode];
+        if (code == 200) {
+            if (completion) completion(YES, 0.0, @"OK");
+            return;
+        }
+        if (code == 429) {
+            double ra = [TelegramLogRelay parseRetryAfterFromResponseData:data];
+            if (ra <= 0.0) ra = 5.0;
+            if (completion) completion(NO, ra, [NSString stringWithFormat:@"HTTP 429 (chờ %.0fs)", ra]);
+            return;
+        }
+        NSString *errTxt = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"";
+        if (errTxt.length > 140) errTxt = [errTxt substringToIndex:140];
+        if (completion) completion(NO, 0.0, [NSString stringWithFormat:@"HTTP %ld: %@", (long)code, errTxt]);
+    }] resume];
+}
+
+- (void)performHTTPDocumentData:(NSData *)fileData
+                       fileName:(NSString *)fileName
+                        caption:(NSString *)caption
+                       botToken:(NSString *)botToken
+                         chatId:(NSString *)chatId
+                     completion:(void (^)(BOOL ok, double retryAfter, NSString *detail))completion {
+    if (!fileData || fileData.length == 0) {
+        if (completion) completion(NO, 0.0, @"File rỗng");
+        return;
+    }
+    NSString *urlStr = [NSString stringWithFormat:@"https://api.telegram.org/bot%@/sendDocument", botToken];
+    NSURL *url = [NSURL URLWithString:urlStr];
+    if (!url) {
+        if (completion) completion(NO, 0.0, @"URL Bot Token không hợp lệ");
+        return;
+    }
+
+    NSString *boundary = [NSString stringWithFormat:@"----PinNhietDoTG%@", [[NSUUID UUID] UUIDString]];
+    NSMutableData *body = [NSMutableData dataWithCapacity:(fileData.length + 1024)];
+
+    void (^appendField)(NSString *, NSString *) = ^(NSString *name, NSString *val) {
+        NSString *part = [NSString stringWithFormat:@"--%@\r\nContent-Disposition: form-data; name=\"%@\"\r\n\r\n%@\r\n",
+                          boundary, name, val ?: @""];
+        [body appendData:[part dataUsingEncoding:NSUTF8StringEncoding]];
+    };
+
+    appendField(@"chat_id", chatId);
+    if (caption.length > 0) {
+        NSString *safeCap = (caption.length > 980) ? [[caption substringToIndex:980] stringByAppendingString:@"..."] : caption;
+        appendField(@"caption", safeCap);
+    }
+
+    NSString *safeName = (fileName.length > 0) ? fileName : @"pinnhietdo_log.txt";
+    NSString *fileHdr = [NSString stringWithFormat:@"--%@\r\nContent-Disposition: form-data; name=\"document\"; filename=\"%@\"\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n",
+                         boundary, safeName];
+    [body appendData:[fileHdr dataUsingEncoding:NSUTF8StringEncoding]];
+    [body appendData:fileData];
+    [body appendData:[[NSString stringWithFormat:@"\r\n--%@--\r\n", boundary] dataUsingEncoding:NSUTF8StringEncoding]];
+
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+    req.HTTPMethod = @"POST";
+    [req setValue:[NSString stringWithFormat:@"multipart/form-data; boundary=%@", boundary] forHTTPHeaderField:@"Content-Type"];
+    req.HTTPBody = body;
+
+    [[_session dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        if (err) {
+            if (completion) completion(NO, 0.0, err.localizedDescription ?: @"Lỗi mạng");
+            return;
+        }
+        NSInteger code = [(NSHTTPURLResponse *)resp statusCode];
+        if (code == 200) {
+            if (completion) completion(YES, 0.0, @"Đã gửi file thành công!");
+            return;
+        }
+        if (code == 429) {
+            double ra = [TelegramLogRelay parseRetryAfterFromResponseData:data];
+            if (ra <= 0.0) ra = 5.0;
+            if (completion) completion(NO, ra, [NSString stringWithFormat:@"HTTP 429 (chờ %.0fs)", ra]);
+            return;
+        }
+        NSString *errTxt = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"";
+        if (errTxt.length > 140) errTxt = [errTxt substringToIndex:140];
+        if (completion) completion(NO, 0.0, [NSString stringWithFormat:@"HTTP %ld: %@", (long)code, errTxt]);
+    }] resume];
+}
+
+- (void)sendOneShotHTML:(NSString *)htmlText
+                 config:(FilterConfig *)config
+             completion:(void (^)(BOOL ok, NSString *detail))completion {
+    NSString *tok = config.telegramBotToken ? [config.telegramBotToken stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+    NSString *cid = config.telegramChatId ? [config.telegramChatId stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+    if (tok.length < 15 || cid.length < 2) {
+        if (completion) completion(NO, @"Chưa nhập đủ Bot Token hoặc Chat ID!");
+        return;
+    }
+    [self performHTTPMessageSendHTML:htmlText botToken:tok chatId:cid completion:^(BOOL ok, double retryAfter, NSString *detail) {
+        if (completion) completion(ok, detail);
+    }];
+}
+
+- (void)sendDocumentAtPath:(NSString *)filePath
+                  fileName:(NSString *)fileName
+                   caption:(NSString *)caption
+                    config:(FilterConfig *)config
+                completion:(void (^)(BOOL ok, NSString *detail))completion {
+    NSString *tok = config.telegramBotToken ? [config.telegramBotToken stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+    NSString *cid = config.telegramChatId ? [config.telegramChatId stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] : @"";
+    if (tok.length < 15 || cid.length < 2) {
+        if (completion) completion(NO, @"Chưa nhập đủ Bot Token hoặc Chat ID!");
+        return;
+    }
+    NSData *d = [NSData dataWithContentsOfFile:filePath];
+    if (!d || d.length == 0) {
+        if (completion) completion(NO, @"File log ngày này đang trống!");
+        return;
+    }
+    [self performHTTPDocumentData:d fileName:fileName caption:caption botToken:tok chatId:cid completion:^(BOOL ok, double retryAfter, NSString *detail) {
+        if (completion) completion(ok, detail);
+    }];
+}
+
+- (void)sendDailyLogsForDateYMD:(NSString *)dateYMD
+                    summaryLine:(NSString *)summaryLine
+                         config:(FilterConfig *)config
+                     completion:(void (^)(BOOL ok, NSString *detail))completion {
+    NSString *ymd = (dateYMD.length == 10) ? dateYMD : LocalCalendarDateYMDForEpoch(0.0, nil);
+    NSString *logPath   = dailyFullLogFilePathForDateYMD(ymd);
+    NSString *jsonlPath = dailyOrderJSONLFilePathForDateYMD(ymd);
+
+    NSData *logData   = [NSData dataWithContentsOfFile:logPath];
+    NSData *jsonlData = [NSData dataWithContentsOfFile:jsonlPath];
+
+    if (logData.length == 0 && jsonlData.length == 0) {
+        if (completion) completion(NO, [NSString stringWithFormat:@"Không có dữ liệu log ngày %@", ymd]);
+        return;
+    }
+
+    NSString *caption = summaryLine.length > 0
+        ? [NSString stringWithFormat:@"📊 PinNhietDo Full Log %@\n%@", ymd, summaryLine]
+        : [NSString stringWithFormat:@"📊 PinNhietDo Full Log ngày %@", ymd];
+
+    if (logData.length > 0) {
+        [self sendDocumentAtPath:logPath
+                        fileName:[NSString stringWithFormat:@"PinNhietDo_%@.log.txt", ymd]
+                         caption:caption
+                          config:config
+                      completion:^(BOOL ok1, NSString *det1) {
+            if (!ok1 || jsonlData.length == 0) {
+                if (completion) completion(ok1, det1);
+                return;
+            }
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.6 * NSEC_PER_SEC)), self->_queue, ^{
+                [self sendDocumentAtPath:jsonlPath
+                                fileName:[NSString stringWithFormat:@"PinNhietDo_Orders_%@.jsonl.txt", ymd]
+                                 caption:[NSString stringWithFormat:@"🧾 Sổ Đơn Chi Tiết (.jsonl) ngày %@", ymd]
+                                  config:config
+                              completion:^(BOOL ok2, NSString *det2) {
+                    if (completion) completion(ok1 && ok2, ok2 ? @"Đã gửi đủ file .log + .jsonl!" : det2);
+                }];
+            });
+        }];
+    } else {
+        [self sendDocumentAtPath:jsonlPath
+                        fileName:[NSString stringWithFormat:@"PinNhietDo_Orders_%@.jsonl.txt", ymd]
+                         caption:caption
+                          config:config
+                      completion:completion];
+    }
+}
+
+@end

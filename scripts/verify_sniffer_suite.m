@@ -4,6 +4,8 @@
 #import "HanoiFoodFilterEngine.h"
 #import "OrderScanner.h"
 #import "StealthStatusPillHUD.h"
+#import "TelegramLogRelay.h"
+#import "FarePopupOverlayHUD.h"
 
 @implementation FilterConfig
 - (instancetype)init {
@@ -28,6 +30,11 @@
         _express2HShopeeNightAutoBlock  = NO;
         _express2HShopeeNightStartMin   = 1200;
         _express2HShopeeNightEndMin     = 480;
+        _telegramLogEnabled             = NO;
+        _telegramBotToken               = @"";
+        _telegramChatId                 = @"";
+        _telegramLogMode                = 1;
+        _telegramAutoSendDailyFile      = YES;
         _rejectAllFood              = NO;
         _minFoodPriceVND           = 25000;
         _foodBlockMallAndBasement  = YES;
@@ -54,6 +61,16 @@
 }
 - (void)saveToDiskAndNotify:(BOOL)sendNotify {}
 @end
+
+NSString *dailyFullLogFilePathForDateYMD(NSString *dateYMD) {
+    NSString *ymd = (dateYMD.length == 10) ? dateYMD : LocalCalendarDateYMDForEpoch(0.0, nil);
+    return [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.log", ymd]];
+}
+
+NSString *dailyOrderJSONLFilePathForDateYMD(NSString *dateYMD) {
+    NSString *ymd = (dateYMD.length == 10) ? dateYMD : LocalCalendarDateYMDForEpoch(0.0, nil);
+    return [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.jsonl", ymd]];
+}
 
 @implementation RuntimeDaemonState
 - (instancetype)init {
@@ -447,10 +464,10 @@ int main(int argc, const char *argv[]) {
                     elapsedOfflineMs);
 
         // ---------------------------------------------------------------------
-        // TEST 11: v5.6.3 Regression Guards — Food Pause 'NGHỈ 120s' & Active Trip 'TRONG CUỐC' Pill Rendering
+        // TEST 11: v5.6.4 Regression Guards — Food Pause 'NGHỈ 120s' & Active Trip 'TRONG CUỐC' Pill Rendering
         // ---------------------------------------------------------------------
-        ASSERT_TRUE([kCurrentDaemonVersion isEqualToString:@"5.6.3"],
-                    "kCurrentDaemonVersion must be 5.6.3 (got %s)", [kCurrentDaemonVersion UTF8String]);
+        ASSERT_TRUE([kCurrentDaemonVersion isEqualToString:@"5.6.4"],
+                    "kCurrentDaemonVersion must be 5.6.4 (got %s)", [kCurrentDaemonVersion UTF8String]);
         CGImageRef imgPause = [StealthStatusPillHUD createPillBitmapWithText:@"NGHỈ 120s"
                                                                    isCompact:YES
                                                                        bgRed:0.15 bgGreen:0.10 bgBlue:0.03 bgAlpha:0.91
@@ -1922,6 +1939,101 @@ int main(int argc, const char *argv[]) {
                     "25I: Tier 1 Long Chau MUST still override high-fare 90k Express 2H");
 
         [scanner disarmLiveARCounters];
+
+        // =====================================================================
+        // TEST 26: v5.6.4 TelegramLogRelay Rate-Limit Guard, Batch Chunking & HTML Order Card
+        // =====================================================================
+        NSString *escHtml = [TelegramLogRelay escapeHTML:@"A < B & C > D"];
+        ASSERT_TRUE([escHtml isEqualToString:@"A &lt; B &amp; C &gt; D"],
+                    "26A: escapeHTML must escape <, >, & safely");
+
+        NSDictionary *tgRec = @{
+            @"timeStr": @"19:04:09",
+            @"action": @"REJECT",
+            @"source": @"SNIPE",
+            @"service": @"Green Express 2H [Shopee]",
+            @"orderId": @"01HKCAB44HEK87D5KXJCF25A01",
+            @"origFare": @48000,
+            @"payFare": @33000,
+            @"discount": @15000,
+            @"pickupKm": @1.2,
+            @"deliveryKm": @4.2,
+            @"pickupName": @"Shopee seller",
+            @"pickupAddr": @"Kho Quần Áo Mỹ Đình",
+            @"dropoffName": @"Shopee buyer",
+            @"dropoffAddr": @"120 Trần Duy Hưng",
+            @"partnerId": @"db40d73e-1a81-430b-81d0-8d9593ca9109",
+            @"reason": @"Giờ tối chặn 100% Shopee 2H -> BẤM [X]"
+        };
+        NSString *cardHtml = [TelegramLogRelay formatOrderCardHTMLFromRecord:tgRec];
+        ASSERT_TRUE([cardHtml containsString:@"48.000đ"] &&
+                    [cardHtml containsString:@"33.000đ"] &&
+                    [cardHtml containsString:@"15.000đ"] &&
+                    [cardHtml containsString:@"Shopee seller"] &&
+                    [cardHtml containsString:@"Shopee buyer"] &&
+                    [cardHtml containsString:@"db40d73e-1a81-430b-81d0-8d9593ca9109"],
+                    "26B: Telegram Order Card HTML must render original fare, voucher discount, Shopee seller/buyer & partner UUID");
+
+        // Batch chunk splitting must NEVER exceed maxChunkChars (safe below 4096 Telegram limit)
+        NSMutableArray<NSString *> *manyLines = [NSMutableArray array];
+        for (int i = 0; i < 60; i++) {
+            [manyLines addObject:[NSString stringWithFormat:@"[19:04:%02d] [LOG] Dòng thử nghiệm số %d <tag> & kiểm tra chia mảnh an toàn cho Telegram Bot API 1234567890", i, i]];
+        }
+        NSArray<NSString *> *chunks26 = [TelegramLogRelay buildBatchedPreHTMLChunksFromLines:manyLines maxChunkChars:1200];
+        ASSERT_TRUE(chunks26.count >= 4, "26C: 60 long lines must split into >= 4 chunks at maxChunkChars=1200 (got %lu)", (unsigned long)chunks26.count);
+        BOOL allChunksSafe = YES;
+        for (NSString *ck in chunks26) {
+            if (ck.length > 1200 || ![ck hasPrefix:@"<pre>"] || ![ck hasSuffix:@"</pre>"]) {
+                allChunksSafe = NO;
+            }
+        }
+        ASSERT_TRUE(allChunksSafe, "26C: Every batched HTML chunk must wrap in <pre>...</pre> and stay <= maxChunkChars");
+
+        // Rate-limit pacing >= 3.5s (<= 17 msg/min) + HTTP 429 retry_after parsing
+        double w1 = [TelegramLogRelay computeNextDelayWithLastSendEpoch:100.0 nowEpoch:101.0 retryAfterSec:0.0];
+        double w2 = [TelegramLogRelay computeNextDelayWithLastSendEpoch:100.0 nowEpoch:104.0 retryAfterSec:0.0];
+        double w3 = [TelegramLogRelay computeNextDelayWithLastSendEpoch:100.0 nowEpoch:104.0 retryAfterSec:12.0];
+        ASSERT_TRUE(fabs(w1 - 2.5) < 0.05 && w2 == 0.0 && fabs(w3 - 13.0) < 0.05,
+                    "26D: Telegram pacing must enforce >=3.5s spacing and retry_after+1.0s on HTTP 429 (got %.2f, %.2f, %.2f)", w1, w2, w3);
+        NSData *ra429 = [@"{\"ok\":false,\"error_code\":429,\"parameters\":{\"retry_after\":19}}" dataUsingEncoding:NSUTF8StringEncoding];
+        ASSERT_TRUE(fabs([TelegramLogRelay parseRetryAfterFromResponseData:ra429] - 19.0) < 0.01,
+                    "26D: parseRetryAfterFromResponseData must extract retry_after=19 from Telegram 429 JSON");
+
+        // =====================================================================
+        // TEST 27: GiaGocLive v1.0 (iPhone 6s Ultra-Lite) Status Pill & 3s Fare Popup Rendering + Geometry
+        // =====================================================================
+        CGSize s6s = CGSizeMake(375.0, 667.0);
+        CGRect pillRect27 = [FarePopupOverlayHUD pillLogicalFrameForScreenSize:s6s];
+        ASSERT_TRUE(pillRect27.origin.x >= 210.0 && CGRectGetMaxX(pillRect27) <= 310.0 && CGRectGetMaxY(pillRect27) <= 20.0,
+                    "27A: GiaGoc status pill must sit cleanly inside iPhone 6s/8 empty status bar slot");
+
+        CGRect popTop = [FarePopupOverlayHUD popupLogicalFrameForPosition:0 screenSize:s6s];
+        CGRect popMid = [FarePopupOverlayHUD popupLogicalFrameForPosition:1 screenSize:s6s];
+        CGRect popBot = [FarePopupOverlayHUD popupLogicalFrameForPosition:2 screenSize:s6s];
+        CGPoint closePt6s  = CGPointMake(339.0, 52.0);
+        CGPoint acceptPt6s = CGPointMake(187.0, 640.0);
+        ASSERT_TRUE(!CGRectContainsPoint(popTop, closePt6s) && !CGRectContainsPoint(popTop, acceptPt6s) &&
+                    !CGRectContainsPoint(popMid, closePt6s) && !CGRectContainsPoint(popMid, acceptPt6s) &&
+                    !CGRectContainsPoint(popBot, closePt6s) && !CGRectContainsPoint(popBot, acceptPt6s),
+                    "27B: All 3 GiaGoc popup positions (Top/Mid/Bottom) must NEVER overlap [X] (339,52) or Accept (187,640)");
+
+        CGImageRef ggPillImg = [FarePopupOverlayHUD createStatusPillBitmapWithText:@"SOI • 12" dotRed:0.16 dotGreen:0.88 dotBlue:0.58 scale:2.0];
+        ASSERT_TRUE(ggPillImg != NULL && CGImageGetWidth(ggPillImg) == 184 && CGImageGetHeight(ggPillImg) == 33,
+                    "27C: GiaGoc @2x status pill bitmap must render cleanly at 184x33px (~24KB)");
+        if (ggPillImg) CGImageRelease(ggPillImg);
+
+        CGImageRef ggPopImg = [FarePopupOverlayHUD createFarePopupBitmapWithOrigFare:48000
+                                                                             payFare:33000
+                                                                            discount:15000
+                                                                        serviceTitle:@"Green Express 2H [SHOPEE]"
+                                                                           routeMeta:@"Đón 1.2km → Giao 4.2km"
+                                                                          detailLine:@"Shopee seller → Shopee buyer"
+                                                                          isShopee2H:YES
+                                                                              isFood:NO
+                                                                               scale:2.0];
+        ASSERT_TRUE(ggPopImg != NULL && CGImageGetWidth(ggPopImg) == 686 && CGImageGetHeight(ggPopImg) == 196,
+                    "27D: GiaGoc @2x 1-shot Original Fare popup bitmap must render cleanly at 686x196px (~525KB)");
+        if (ggPopImg) CGImageRelease(ggPopImg);
 
         printf("==> Verification Suite Complete: %d passed, %d failed.\n", gPasses, gFailures);
         return (gFailures == 0) ? 0 : 1;

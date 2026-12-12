@@ -7,7 +7,7 @@
 #ifdef MAP_RELAY_STANDALONE
 #define kAppBundleID            @"com.vn.utility.maprelay"
 #define kAppBundleFolderName    @"BanMapXanh.app"
-#define kCurrentDaemonVersion   @"5.6.3"
+#define kCurrentDaemonVersion   @"5.6.4"
 #define kConfigPlistPath        @"/var/mobile/Library/Preferences/com.vn.utility.maprelay.plist"
 #define kRuntimeStatePath       @"/var/mobile/Library/Preferences/com.vn.utility.maprelay.state.plist"
 #define kMapRelayQueuePath      @"/var/mobile/Library/Preferences/com.vn.utility.maprelay.maprelay.plist"
@@ -15,6 +15,7 @@
 #define kGmapsSyncStatePath     @"/var/mobile/Library/Preferences/com.vn.utility.maprelay.gmaps_state.txt"
 #define kGmapsInfoBackupPath    @"/var/mobile/Library/Preferences/com.vn.utility.maprelay.gmaps_info_backup.plist"
 #define kDaemonLogPath          @"/var/mobile/Library/Preferences/com.vn.utility.maprelay.log"
+#define kDailyLogsDirPath       @"/var/mobile/Library/Preferences/MapRelayLogs"
 #define kDaemonPidPath          @"/var/mobile/Library/Preferences/com.vn.utility.maprelay.pid"
 #define kWatchdogPidPath        @"/var/mobile/Library/Preferences/com.vn.utility.maprelay.watchdog.pid"
 
@@ -29,7 +30,7 @@
 #else
 #define kAppBundleID            @"com.vn.utility.batterycheck"
 #define kAppBundleFolderName    @"PinNhietDo.app"
-#define kCurrentDaemonVersion   @"5.6.3"
+#define kCurrentDaemonVersion   @"5.6.4"
 #define kConfigPlistPath        @"/var/mobile/Library/Preferences/com.vn.utility.batterycheck.plist"
 #define kRuntimeStatePath       @"/var/mobile/Library/Preferences/com.vn.utility.batterycheck.state.plist"
 #define kMapRelayQueuePath      @"/var/mobile/Library/Preferences/com.vn.utility.batterycheck.maprelay.plist"
@@ -37,6 +38,7 @@
 #define kGmapsSyncStatePath     @"/var/mobile/Library/Preferences/com.vn.utility.batterycheck.gmaps_state.txt"
 #define kGmapsInfoBackupPath    @"/var/mobile/Library/Preferences/com.vn.utility.batterycheck.gmaps_info_backup.plist"
 #define kDaemonLogPath          @"/var/mobile/Library/Preferences/com.vn.utility.batterycheck.log"
+#define kDailyLogsDirPath       @"/var/mobile/Library/Preferences/PinNhietDoLogs"
 #define kDaemonPidPath          @"/var/mobile/Library/Preferences/com.vn.utility.batterycheck.pid"
 #define kWatchdogPidPath        @"/var/mobile/Library/Preferences/com.vn.utility.batterycheck.watchdog.pid"
 
@@ -170,6 +172,13 @@ typedef NS_ENUM(NSInteger, ARRecoveryTier) {
 @property (nonatomic, copy)   NSString *mapRelayTopic;         // Unique secret channel code (e.g. vf-map-8a92k1)
 @property (nonatomic, copy)   NSString *mapRelayBarkKey;       // Optional Bark device key / URL for 0.2s instant iOS APNs push
 @property (nonatomic, assign) BOOL mapRelayReturnToDriver;     // Default YES (bounce right back to Xanh SM)
+
+// 3B. Full Daily Logging & Rate-Limit-Safe Telegram Sync (v5.6.4)
+@property (nonatomic, assign) BOOL telegramLogEnabled;         // Default NO
+@property (nonatomic, copy)   NSString *telegramBotToken;      // Bot token from @BotFather
+@property (nonatomic, copy)   NSString *telegramChatId;        // Personal DM (>0) or Group/Channel (<0) chat_id
+@property (nonatomic, assign) NSInteger telegramLogMode;       // 0 = Order Cards Only, 1 = Full (Order Cards + Batched System Log)
+@property (nonatomic, assign) BOOL telegramAutoSendDailyFile;  // Default YES (send summary + .log/.jsonl via sendDocument at 00:00 reset)
 
 // 4. Coordinate Settings (4 Core Buttons: Close X, Accept, Offline Power, Online Start)
 @property (nonatomic, assign) CoordMode coordMode;
@@ -400,9 +409,19 @@ BOOL isDeviceScreenLocked(void);
 BOOL isLowRAMDevice(void);
 uint64_t currentProcessFootprintMB(void);
 
+typedef void (^DaemonLogLineSinkBlock)(NSString *formattedLine);
+void setDaemonLogLineSink(DaemonLogLineSinkBlock sink);
 void appendDaemonLog(NSString *format, ...) NS_FORMAT_FUNCTION(1, 2);
 NSString *readDaemonLogs(void);
 void clearDaemonLogs(void);
+NSString *dailyFullLogFilePathForDateYMD(NSString *dateYMD);
+NSString *dailyOrderJSONLFilePathForDateYMD(NSString *dateYMD);
+NSArray<NSString *> *listAvailableDailyLogDateYMDs(void);
+void pruneOldDailyLogsKeepingDays(NSInteger keepDays);
+void appendStructuredOrderLogRecord(NSDictionary *recordDict);
+NSArray<NSDictionary *> *loadStructuredOrderLogsForDateYMD(NSString *dateYMD);
+NSArray<NSString *> *loadRawFullLogLinesForDateYMD(NSString *dateYMD);
+void clearDailyLogsForDateYMD(NSString *dateYMD);
 void triggerHapticFeedback(BOOL isAccept);
 
 #endif /* SharedConfig_h */

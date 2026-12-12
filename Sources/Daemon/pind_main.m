@@ -20,6 +20,7 @@
 #import "HanoiFoodFilterEngine.h"
 #import "GSMOrderPayloadSniffer.h"
 #import "StealthStatusPillHUD.h"
+#import "TelegramLogRelay.h"
 
 #ifndef POSIX_SPAWN_CLOEXEC_DEFAULT
 #define POSIX_SPAWN_CLOEXEC_DEFAULT 0x4000
@@ -601,6 +602,88 @@ static BOOL checkAndNotify3OrderUnlock(RuntimeDaemonState *state,
     return YES;
 }
 
+static void recordStructuredOrderAndSyncTelegram(ScreenAnalysis *ana,
+                                                 NSString *actionTag,
+                                                 FilterConfig *config) {
+    if (!ana) return;
+    double now = [[NSDate date] timeIntervalSince1970];
+    static NSDateFormatter *sOrdTimeFmt = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        sOrdTimeFmt = [[NSDateFormatter alloc] init];
+        sOrdTimeFmt.dateFormat = @"HH:mm:ss";
+    });
+    sOrdTimeFmt.timeZone = [NSTimeZone systemTimeZone] ?: [NSTimeZone timeZoneForSecondsFromGMT:(7 * 3600)];
+    NSString *timeStr = [sOrdTimeFmt stringFromDate:[NSDate dateWithTimeIntervalSince1970:now]] ?: @"";
+    NSString *ymd     = LocalCalendarDateYMDForEpoch(now, nil);
+
+    GSMSniffedOrder *sn = (ana.sniffedOrderId.length > 0)
+        ? [[GSMOrderPayloadSniffer sharedSniffer] cachedOrderForId:ana.sniffedOrderId]
+        : nil;
+
+    NSString *svcName = ana.detectedServiceTitle.length > 0
+        ? ana.detectedServiceTitle
+        : (sn.serviceDisplayName.length > 0 ? sn.serviceDisplayName : (ana.isGreenFood ? @"Green Food" : (ana.isPassengerBike ? @"Green Bike" : @"Green Express")));
+    if (ana.isShopeeExpress2H && ![svcName.lowercaseString containsString:@"shopee"]) {
+        svcName = [NSString stringWithFormat:@"%@ [Shopee]", svcName];
+    }
+
+    NSInteger origFare = (ana.detectedPriceVND > 0) ? ana.detectedPriceVND : (sn ? sn.originalFareVND : 0);
+    NSInteger payFare  = (sn && sn.totalPayVND > 0) ? sn.totalPayVND : origFare;
+    NSInteger discount = (sn && sn.discountVND > 0) ? sn.discountVND : ((origFare > payFare && payFare > 0) ? (origFare - payFare) : 0);
+    double pKm = (ana.detectedPickupDistanceKm > 0.05) ? ana.detectedPickupDistanceKm : (sn ? sn.pickupDistanceKm : 0.0);
+    double dKm = (ana.estimatedDistanceKm > 0.05) ? ana.estimatedDistanceKm : (sn ? sn.serverDistanceKm : 0.0);
+
+    NSString *pName = (sn && sn.pickupName.length > 0) ? sn.pickupName : @"";
+    NSString *dName = (sn && sn.dropoffName.length > 0) ? sn.dropoffName : @"";
+    NSString *pAddr = (sn && sn.pickupFullAddress.length > 0)
+        ? sn.pickupFullAddress
+        : ((sn && sn.pickupShortAddress.length > 0) ? sn.pickupShortAddress : (ana.pickupSubtitle.length > 0 ? ana.pickupSubtitle : (ana.pickupTitle ?: @"")));
+    NSString *dAddr = (sn && sn.dropoffFullAddress.length > 0)
+        ? sn.dropoffFullAddress
+        : ((sn && sn.dropoffShortAddress.length > 0) ? sn.dropoffShortAddress : (ana.dropoffSubtitle.length > 0 ? ana.dropoffSubtitle : (ana.dropoffTitle ?: @"")));
+
+    NSString *srcTag = @"OCR";
+    if ([ana.orderReason containsString:@"SNIPE"]) {
+        srcTag = @"SNIPE";
+    } else if (ana.priceVerifiedByPayload || sn != nil) {
+        srcTag = sn.sniffSourceTag.length > 0 ? sn.sniffSourceTag : @"JSON";
+    }
+
+    NSDictionary *rec = @{
+        @"ts": @(now),
+        @"dateYMD": ymd ?: @"",
+        @"timeStr": timeStr,
+        @"action": actionTag ?: @"INFO",
+        @"source": srcTag,
+        @"service": svcName ?: @"",
+        @"serviceType": (sn && sn.serviceTypeRaw) ? sn.serviceTypeRaw : @"",
+        @"orderId": ana.sniffedOrderId ?: (sn.orderId ?: @""),
+        @"isFood": @(ana.isGreenFood),
+        @"isBike": @(ana.isPassengerBike),
+        @"isExp2H": @(ana.isExpress2H),
+        @"isShopee2H": @(ana.isShopeeExpress2H),
+        @"origFare": @(origFare),
+        @"payFare": @(payFare),
+        @"discount": @(discount),
+        @"pickupKm": @(round(pKm * 10.0) / 10.0),
+        @"deliveryKm": @(round(dKm * 10.0) / 10.0),
+        @"pickupName": pName,
+        @"pickupAddr": pAddr,
+        @"dropoffName": dName,
+        @"dropoffAddr": dAddr,
+        @"notes": (sn && sn.allNotesCombined) ? sn.allNotesCombined : @"",
+        @"partnerId": (sn && sn.partnerId) ? sn.partnerId : @"",
+        @"partnerTripId": (sn && sn.partnerTripId) ? sn.partnerTripId : @"",
+        @"reason": ana.orderReason ?: @"",
+        @"ocrSummary": ana.ocrSampleSummary ?: @""
+    };
+    appendStructuredOrderLogRecord(rec);
+    if (config && config.telegramLogEnabled) {
+        [[TelegramLogRelay sharedRelay] enqueueOrderCardRecord:rec];
+    }
+}
+
 static BOOL refreshARGuardState(RuntimeDaemonState *state,
                                 FilterConfig *config,
                                 OrderScanner *scanner,
@@ -619,6 +702,12 @@ static BOOL refreshARGuardState(RuntimeDaemonState *state,
         if (outDidMidnightReset) *outDidMidnightReset = YES;
         if (logTransitions && midnightSummary.length > 0) {
             appendDaemonLog(@"%@", midnightSummary);
+        }
+        if (config.telegramLogEnabled && config.telegramAutoSendDailyFile && prevDateYMD.length == 10) {
+            [[TelegramLogRelay sharedRelay] sendDailyLogsForDateYMD:prevDateYMD
+                                                        summaryLine:(midnightSummary ?: @"")
+                                                             config:config
+                                                         completion:nil];
         }
     } else if (![prevDateYMD isEqualToString:(state.arTrackingDateYMD ?: @"")]) {
         stateChanged = YES;
@@ -1551,6 +1640,10 @@ static int runWorkerMain(void) {
         if (!config.masterEnabled && readMasterEnabledSafely(YES)) {
             config.masterEnabled = YES;
         }
+        [[TelegramLogRelay sharedRelay] updateWithConfig:config];
+        setDaemonLogLineSink(^(NSString *formattedLine) {
+            [[TelegramLogRelay sharedRelay] enqueueSystemLogLine:formattedLine];
+        });
         processPendingMapRelayQueueIfAny(config);
 
         RuntimeDaemonState *state = [RuntimeDaemonState loadState];
@@ -1728,6 +1821,7 @@ static int runWorkerMain(void) {
                     }
                     config = reloaded;
                     gNeedsReload = NO;
+                    [[TelegramLogRelay sharedRelay] updateWithConfig:config];
                     BOOL didReloadMidnight = NO;
                     refreshARGuardState(state, config, scanner, now, YES, &didReloadMidnight);
                     if (didReloadMidnight) {
@@ -2192,6 +2286,7 @@ static int runWorkerMain(void) {
                         if (![lastSkippedPopupSignature isEqualToString:sig]) {
                             lastSkippedPopupSignature = sig;
                             appendDaemonLog(@"%@", sig);
+                            recordStructuredOrderAndSyncTelegram(ana, ana.isAR50CliffHold ? @"HOLD_50" : @"SKIP", config);
                             if (ana.isAR50CliffHold) {
                                 if (config.hapticEnabled) triggerHapticFeedback(NO);
                                 if (!isDeviceScreenLocked() && config.masterEnabled && config.statusPillHUDEnabled) {
@@ -2497,6 +2592,12 @@ static int runWorkerMain(void) {
                                     : [NSString stringWithFormat:@"Bồi %ld phát%@", (long)tapsSent, confirmedGone ? @" ăn chắc" : @" (sẽ bồi tiếp nếu còn)"];
                                 appendDaemonLog(@"%@ | Chạm (%.0f, %.0f) [%@]",
                                                 ana.orderReason, actualPt.x, actualPt.y, tapNote);
+                                if (!isAccept || confirmedGone) {
+                                    NSString *actTag = isAccept
+                                        ? (ana.isARRecoveryOverride ? @"AR_ACCEPT" : @"ACCEPT")
+                                        : @"REJECT";
+                                    recordStructuredOrderAndSyncTelegram(ana, actTag, config);
+                                }
                                 if (config.hapticEnabled && (!isAccept || confirmedGone)) triggerHapticFeedback(isAccept);
                                 if (!isAccept || confirmedGone) {
                                     NSString *toastSummary = buildPillToastSummaryForOrder(ana, isAccept, NO);

@@ -75,6 +75,7 @@
 // Marks an orderId as already acted upon (Accepted or Rejected) so it can never match a future popup.
 - (void)markOrderHandled:(NSString *)orderId;
 - (BOOL)isOrderIdHandled:(NSString *)orderId;
+- (GSMSniffedOrder *)cachedOrderForId:(NSString *)orderId;
 
 // Fast (<0.15ms) pre-UI peek for OrderScanner's Dual-Strip Micro-OCR fast path.
 // Returns a fresh, unhandled GSMSniffedOrder if one arrived within maxAgeSec (or is currently active in Preferences).
