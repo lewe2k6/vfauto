@@ -28,6 +28,19 @@
     UISwitch *_swRejectAllBike;
     UILabel  *_lblMinBikePrice;
     UIView   *_bikePriceControlRow;
+    UISwitch *_swFilterExp2HNormal;
+    UIStackView *_exp2HNormalGroup;
+    UISwitch *_swRejectAllExp2HNormal;
+    UILabel  *_lblMinExp2HNormalPrice;
+    UIView   *_exp2HNormalPriceRow;
+    UISwitch *_swFilterExp2HShopee;
+    UIStackView *_exp2HShopeeGroup;
+    UISwitch *_swRejectAllExp2HShopee;
+    UILabel  *_lblMinExp2HShopeePrice;
+    UIView   *_exp2HShopeePriceRow;
+    UISwitch *_swExp2HShopeeNightBlock;
+    UIStackView *_exp2HShopeeNightRow;
+    UILabel  *_lblExp2HShopeeNightWindow;
     UISwitch *_swExpressBlockLongChau;
     UISwitch *_swExpressCloserDropoff;
     UIStackView *_expressCloserGroup;
@@ -633,6 +646,136 @@
     _bikeFilterGroup = bikeGroup;
     [sec1 addArrangedSubview:bikeGroup];
 
+    // --- 1B-1: Express 2H Filter (Normal Customers) ---
+    _swFilterExp2HNormal = [self addSwitchRowTo:sec1
+                                          title:@"Lọc Express 2H (Người đặt bình thường)"
+                                       subtitle:@"Chỉ tác động Express 2H khách thường (KHÔNG gồm đơn Shopee seller/buyer và KHÔNG ảnh hưởng Express Siêu tốc)"
+                                         action:@selector(generalControlChanged)];
+
+    UIStackView *exp2HNormGrp = [[UIStackView alloc] init];
+    exp2HNormGrp.axis = UILayoutConstraintAxisVertical;
+    exp2HNormGrp.alignment = UIStackViewAlignmentFill;
+    exp2HNormGrp.spacing = 10;
+    exp2HNormGrp.layoutMargins = UIEdgeInsetsMake(10, 10, 10, 10);
+    exp2HNormGrp.layoutMarginsRelativeArrangement = YES;
+    exp2HNormGrp.backgroundColor = [UIColor colorWithRed:0.14 green:0.18 blue:0.23 alpha:1.0];
+    exp2HNormGrp.layer.cornerRadius = 10;
+    exp2HNormGrp.clipsToBounds = YES;
+
+    _swRejectAllExp2HNormal = [self addSwitchRowTo:exp2HNormGrp
+                                             title:@"Hủy sạch 100% Express 2H thường (Mọi giá)"
+                                          subtitle:@"Chặn cứng mọi Express 2H khách thường (KHÔNG tự nhận khi AR Guard cứu; sát Vách 50% sẽ DỪNG tự chọn)"
+                                            action:@selector(generalControlChanged)];
+
+    UIStackView *exp2HNormPriceWrap = [[UIStackView alloc] init];
+    exp2HNormPriceWrap.axis = UILayoutConstraintAxisVertical;
+    exp2HNormPriceWrap.alignment = UIStackViewAlignmentFill;
+    exp2HNormPriceWrap.spacing = 8;
+
+    _lblMinExp2HNormalPrice = [[UILabel alloc] init];
+    _lblMinExp2HNormalPrice.font = [UIFont monospacedDigitSystemFontOfSize:13.0 weight:UIFontWeightBold];
+    _lblMinExp2HNormalPrice.textColor = [UIColor colorWithRed:0.35 green:0.82 blue:1.0 alpha:1.0];
+    [self configureResponsiveLabel:_lblMinExp2HNormalPrice];
+    _lblMinExp2HNormalPrice.userInteractionEnabled = YES;
+    [_lblMinExp2HNormalPrice addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(promptExactExp2HNormalPrice)]];
+    [exp2HNormPriceWrap addArrangedSubview:_lblMinExp2HNormalPrice];
+
+    UIStackView *exp2HNormBtnRow = [[UIStackView alloc] init];
+    exp2HNormBtnRow.axis = UILayoutConstraintAxisHorizontal;
+    exp2HNormBtnRow.distribution = UIStackViewDistributionFillEqually;
+    exp2HNormBtnRow.spacing = 6;
+    [exp2HNormBtnRow addArrangedSubview:[self makeStepButton:@"-5k" tag:-5000 action:@selector(stepExp2HNormalPrice:)]];
+    [exp2HNormBtnRow addArrangedSubview:[self makeStepButton:@"-1k" tag:-1000 action:@selector(stepExp2HNormalPrice:)]];
+    [exp2HNormBtnRow addArrangedSubview:[self makeStepButton:@"+1k" tag:1000  action:@selector(stepExp2HNormalPrice:)]];
+    [exp2HNormBtnRow addArrangedSubview:[self makeStepButton:@"+5k" tag:5000  action:@selector(stepExp2HNormalPrice:)]];
+    [exp2HNormBtnRow addArrangedSubview:[self makeStepButton:@"Nhập" tag:0    action:@selector(promptExactExp2HNormalPrice)]];
+    [exp2HNormPriceWrap addArrangedSubview:exp2HNormBtnRow];
+
+    _exp2HNormalPriceRow = exp2HNormPriceWrap;
+    [exp2HNormGrp addArrangedSubview:exp2HNormPriceWrap];
+    _exp2HNormalGroup = exp2HNormGrp;
+    [sec1 addArrangedSubview:exp2HNormGrp];
+
+    // --- 1B-2: Express 2H Filter (Shopee Seller / Shopee Buyer) ---
+    _swFilterExp2HShopee = [self addSwitchRowTo:sec1
+                                          title:@"Lọc Express 2H Shopee (Shopee seller / buyer)"
+                                       subtitle:@"Chỉ lọc Express 2H có tên người gửi 'Shopee seller', người nhận 'Shopee buyer' hoặc UUID Shopee (rất hữu ích lúc tối shop đóng cửa)"
+                                         action:@selector(generalControlChanged)];
+
+    UIStackView *exp2HShpGrp = [[UIStackView alloc] init];
+    exp2HShpGrp.axis = UILayoutConstraintAxisVertical;
+    exp2HShpGrp.alignment = UIStackViewAlignmentFill;
+    exp2HShpGrp.spacing = 10;
+    exp2HShpGrp.layoutMargins = UIEdgeInsetsMake(10, 10, 10, 10);
+    exp2HShpGrp.layoutMarginsRelativeArrangement = YES;
+    exp2HShpGrp.backgroundColor = [UIColor colorWithRed:0.22 green:0.15 blue:0.14 alpha:1.0];
+    exp2HShpGrp.layer.cornerRadius = 10;
+    exp2HShpGrp.clipsToBounds = YES;
+
+    _swRejectAllExp2HShopee = [self addSwitchRowTo:exp2HShpGrp
+                                             title:@"Hủy sạch 100% Express 2H Shopee (Mọi giá)"
+                                          subtitle:@"Chặn cứng mọi đơn Shopee 2H (KHÔNG để AR Guard tự nhận shop đóng cửa; sát Vách 50% chỉ DỪNG tay tự chọn)"
+                                            action:@selector(generalControlChanged)];
+
+    UIStackView *exp2HShpPriceWrap = [[UIStackView alloc] init];
+    exp2HShpPriceWrap.axis = UILayoutConstraintAxisVertical;
+    exp2HShpPriceWrap.alignment = UIStackViewAlignmentFill;
+    exp2HShpPriceWrap.spacing = 8;
+
+    _lblMinExp2HShopeePrice = [[UILabel alloc] init];
+    _lblMinExp2HShopeePrice.font = [UIFont monospacedDigitSystemFontOfSize:13.0 weight:UIFontWeightBold];
+    _lblMinExp2HShopeePrice.textColor = [UIColor systemOrangeColor];
+    [self configureResponsiveLabel:_lblMinExp2HShopeePrice];
+    _lblMinExp2HShopeePrice.userInteractionEnabled = YES;
+    [_lblMinExp2HShopeePrice addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(promptExactExp2HShopeePrice)]];
+    [exp2HShpPriceWrap addArrangedSubview:_lblMinExp2HShopeePrice];
+
+    UIStackView *exp2HShpBtnRow = [[UIStackView alloc] init];
+    exp2HShpBtnRow.axis = UILayoutConstraintAxisHorizontal;
+    exp2HShpBtnRow.distribution = UIStackViewDistributionFillEqually;
+    exp2HShpBtnRow.spacing = 6;
+    [exp2HShpBtnRow addArrangedSubview:[self makeStepButton:@"-5k" tag:-5000 action:@selector(stepExp2HShopeePrice:)]];
+    [exp2HShpBtnRow addArrangedSubview:[self makeStepButton:@"-1k" tag:-1000 action:@selector(stepExp2HShopeePrice:)]];
+    [exp2HShpBtnRow addArrangedSubview:[self makeStepButton:@"+1k" tag:1000  action:@selector(stepExp2HShopeePrice:)]];
+    [exp2HShpBtnRow addArrangedSubview:[self makeStepButton:@"+5k" tag:5000  action:@selector(stepExp2HShopeePrice:)]];
+    [exp2HShpBtnRow addArrangedSubview:[self makeStepButton:@"Nhập" tag:0    action:@selector(promptExactExp2HShopeePrice)]];
+    [exp2HShpPriceWrap addArrangedSubview:exp2HShpBtnRow];
+
+    _exp2HShopeePriceRow = exp2HShpPriceWrap;
+    [exp2HShpGrp addArrangedSubview:exp2HShpPriceWrap];
+
+    _swExp2HShopeeNightBlock = [self addSwitchRowTo:exp2HShpGrp
+                                              title:@"Tự động Hủy sạch 100% Shopee 2H buổi tối"
+                                           subtitle:@"Bật để tự động chặn cứng 100% Shopee 2H trong khung giờ tối (shop đóng cửa), ban ngày tự trở về lọc theo mức tiền trên"
+                                             action:@selector(generalControlChanged)];
+
+    UIStackView *nightWrap = [[UIStackView alloc] init];
+    nightWrap.axis = UILayoutConstraintAxisVertical;
+    nightWrap.alignment = UIStackViewAlignmentFill;
+    nightWrap.spacing = 8;
+
+    _lblExp2HShopeeNightWindow = [[UILabel alloc] init];
+    _lblExp2HShopeeNightWindow.font = [UIFont monospacedDigitSystemFontOfSize:12.5 weight:UIFontWeightBold];
+    _lblExp2HShopeeNightWindow.textColor = [UIColor colorWithRed:1.0 green:0.78 blue:0.35 alpha:1.0];
+    [self configureResponsiveLabel:_lblExp2HShopeeNightWindow];
+    [nightWrap addArrangedSubview:_lblExp2HShopeeNightWindow];
+
+    UIStackView *nightBtnRow = [[UIStackView alloc] init];
+    nightBtnRow.axis = UILayoutConstraintAxisHorizontal;
+    nightBtnRow.distribution = UIStackViewDistributionFillEqually;
+    nightBtnRow.spacing = 6;
+    [nightBtnRow addArrangedSubview:[self makeStepButton:@"Mở -30p" tag:-30 action:@selector(stepExp2HShopeeNightStart:)]];
+    [nightBtnRow addArrangedSubview:[self makeStepButton:@"Mở +30p" tag:30  action:@selector(stepExp2HShopeeNightStart:)]];
+    [nightBtnRow addArrangedSubview:[self makeStepButton:@"Tắt -30p" tag:-30 action:@selector(stepExp2HShopeeNightEnd:)]];
+    [nightBtnRow addArrangedSubview:[self makeStepButton:@"Tắt +30p" tag:30  action:@selector(stepExp2HShopeeNightEnd:)]];
+    [nightWrap addArrangedSubview:nightBtnRow];
+
+    _exp2HShopeeNightRow = nightWrap;
+    [exp2HShpGrp addArrangedSubview:nightWrap];
+
+    _exp2HShopeeGroup = exp2HShpGrp;
+    [sec1 addArrangedSubview:exp2HShpGrp];
+
     _swExpressBlockLongChau = [self addSwitchRowTo:sec1
                                              title:@"Từ chối đơn Gửi Hàng có ghi chú Long Châu"
                                           subtitle:@"Tự bấm [X] khi ghi chú (address_note) chứa cụm 'TX đến Nhà Thuốc Long Châu' (không quét tên điểm nhận/gửi, không nghỉ 2p)"
@@ -1026,6 +1169,11 @@
     _swAutoBike.on      = _cfg.autoAcceptBike;
     _swFilterBike.on    = _cfg.filterBikeEnabled;
     _swRejectAllBike.on = _cfg.rejectAllBike;
+    _swFilterExp2HNormal.on     = _cfg.filterExpress2HNormalEnabled;
+    _swRejectAllExp2HNormal.on  = _cfg.rejectAllExpress2HNormal;
+    _swFilterExp2HShopee.on     = _cfg.filterExpress2HShopeeEnabled;
+    _swRejectAllExp2HShopee.on  = _cfg.rejectAllExpress2HShopee;
+    _swExp2HShopeeNightBlock.on = _cfg.express2HShopeeNightAutoBlock;
     _swExpressBlockLongChau.on    = _cfg.expressBlockLongChau;
     _swExpressCloserDropoff.on    = _cfg.expressRejectCloserDropoff;
     _swExpressCloserApplyGroup.on = _cfg.expressCloserApplyToGroup;
@@ -1158,6 +1306,29 @@
     _bikePriceControlRow.userInteractionEnabled = !_cfg.rejectAllBike;
     _lblMinBikePrice.text = [NSString stringWithFormat:@"Giá tối thiểu nhận đơn Bike (Chở người): %@\n(Đơn Bike >= mức này vẫn tự Nhận; thấp hơn tự bấm [X], Express vẫn nhận mọi giá)",
                              [self formatVND:_cfg.minBikePriceVND]];
+
+    _exp2HNormalGroup.hidden = !_cfg.filterExpress2HNormalEnabled;
+    _exp2HNormalPriceRow.alpha = _cfg.rejectAllExpress2HNormal ? 0.35 : 1.0;
+    _exp2HNormalPriceRow.userInteractionEnabled = !_cfg.rejectAllExpress2HNormal;
+    _lblMinExp2HNormalPrice.text = [NSString stringWithFormat:@"Giá tối thiểu Express 2H (Người thường): %@\n(Cước gốc >= mức này tự Nhận; thấp hơn tự bấm [X], không nghỉ 2p • Chạm để nhập)",
+                                    [self formatVND:_cfg.minExpress2HNormalPriceVND]];
+
+    _exp2HShopeeGroup.hidden = !_cfg.filterExpress2HShopeeEnabled;
+    _exp2HShopeePriceRow.alpha = _cfg.rejectAllExpress2HShopee ? 0.35 : 1.0;
+    _exp2HShopeePriceRow.userInteractionEnabled = !_cfg.rejectAllExpress2HShopee;
+    _lblMinExp2HShopeePrice.text = [NSString stringWithFormat:@"Giá tối thiểu Express 2H Shopee: %@\n(Cước gốc >= mức này tự Nhận; thấp hơn tự bấm [X], không nghỉ 2p • Chạm để nhập)",
+                                    [self formatVND:_cfg.minExpress2HShopeePriceVND]];
+    _exp2HShopeeNightRow.hidden = !_cfg.express2HShopeeNightAutoBlock;
+    if (_cfg.express2HShopeeNightAutoBlock) {
+        BOOL inNightNow = IsLocalTimeWithinNightWindow(0.0,
+                                                       _cfg.express2HShopeeNightStartMin,
+                                                       _cfg.express2HShopeeNightEndMin,
+                                                       nil);
+        _lblExp2HShopeeNightWindow.text = [NSString stringWithFormat:@"Khung giờ tối chặn 100%% Shopee 2H: %@ → %@ (%@)",
+                                           FormatMinutesOfDayHHMM(_cfg.express2HShopeeNightStartMin),
+                                           FormatMinutesOfDayHHMM(_cfg.express2HShopeeNightEndMin),
+                                           inNightNow ? @"ĐANG TRONG GIỜ CHẶN 100%" : @"Ngoài giờ tối — đang lọc theo mức tiền"];
+    }
 
     _expressCloserGroup.hidden = !_cfg.expressRejectCloserDropoff;
     if (_cfg.expressCloserExemptFareVND <= 0) {
@@ -1298,6 +1469,11 @@
     _cfg.autoAcceptBike         = _swAutoBike.isOn;
     _cfg.filterBikeEnabled      = _swFilterBike.isOn;
     _cfg.rejectAllBike          = _swRejectAllBike.isOn;
+    _cfg.filterExpress2HNormalEnabled  = _swFilterExp2HNormal.isOn;
+    _cfg.rejectAllExpress2HNormal      = _swRejectAllExp2HNormal.isOn;
+    _cfg.filterExpress2HShopeeEnabled  = _swFilterExp2HShopee.isOn;
+    _cfg.rejectAllExpress2HShopee      = _swRejectAllExp2HShopee.isOn;
+    _cfg.express2HShopeeNightAutoBlock = _swExp2HShopeeNightBlock.isOn;
     _cfg.expressBlockLongChau       = _swExpressBlockLongChau.isOn;
     _cfg.expressRejectCloserDropoff = _swExpressCloserDropoff.isOn;
     _cfg.expressCloserApplyToGroup  = _swExpressCloserApplyGroup.isOn;
@@ -1395,6 +1571,84 @@
     [self updateValueLabels];
     [_cfg saveToDiskAndNotify:YES];
     _lastGmapsCheckEpoch = 0.0;
+    [self refreshStatusAndLogs];
+}
+
+- (void)stepExp2HNormalPrice:(UIButton *)sender {
+    NSInteger next = _cfg.minExpress2HNormalPriceVND + sender.tag;
+    _cfg.minExpress2HNormalPriceVND = MAX(5000, MIN(1000000, next));
+    [self updateValueLabels];
+    [_cfg saveToDiskAndNotify:YES];
+    _lastGmapsCheckEpoch = 0.0;
+    [self refreshStatusAndLogs];
+}
+
+- (void)promptExactExp2HNormalPrice {
+    if (!_cfg.filterExpress2HNormalEnabled || _cfg.rejectAllExpress2HNormal) return;
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Giá Tối Thiểu Express 2H (Người Thường)"
+                                                                message:@"Ví dụ gõ 35000 (hoặc gõ tắt 35): Express 2H người thường >= 35.000đ vẫn tự Nhận, dưới mức này sẽ tự bấm [X]"
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.keyboardType = UIKeyboardTypeNumberPad;
+        tf.text = [NSString stringWithFormat:@"%ld", (long)self->_cfg.minExpress2HNormalPriceVND];
+    }];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Lưu" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSInteger val = [ac.textFields.firstObject.text integerValue];
+        if (val > 0 && val < 1000) val *= 1000;
+        if (val >= 5000 && val <= 1000000) {
+            self->_cfg.minExpress2HNormalPriceVND = val;
+            [self updateValueLabels];
+            [self->_cfg saveToDiskAndNotify:YES];
+        }
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)stepExp2HShopeePrice:(UIButton *)sender {
+    NSInteger next = _cfg.minExpress2HShopeePriceVND + sender.tag;
+    _cfg.minExpress2HShopeePriceVND = MAX(5000, MIN(1000000, next));
+    [self updateValueLabels];
+    [_cfg saveToDiskAndNotify:YES];
+    _lastGmapsCheckEpoch = 0.0;
+    [self refreshStatusAndLogs];
+}
+
+- (void)promptExactExp2HShopeePrice {
+    if (!_cfg.filterExpress2HShopeeEnabled || _cfg.rejectAllExpress2HShopee) return;
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Giá Tối Thiểu Express 2H Shopee"
+                                                                message:@"Ví dụ gõ 35000 (hoặc gõ tắt 35): Express 2H Shopee >= 35.000đ vẫn tự Nhận (ngoài giờ tối), dưới mức này sẽ tự bấm [X]"
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.keyboardType = UIKeyboardTypeNumberPad;
+        tf.text = [NSString stringWithFormat:@"%ld", (long)self->_cfg.minExpress2HShopeePriceVND];
+    }];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Lưu" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSInteger val = [ac.textFields.firstObject.text integerValue];
+        if (val > 0 && val < 1000) val *= 1000;
+        if (val >= 5000 && val <= 1000000) {
+            self->_cfg.minExpress2HShopeePriceVND = val;
+            [self updateValueLabels];
+            [self->_cfg saveToDiskAndNotify:YES];
+        }
+    }]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)stepExp2HShopeeNightStart:(UIButton *)sender {
+    NSInteger next = ((_cfg.express2HShopeeNightStartMin + sender.tag) % 1440 + 1440) % 1440;
+    _cfg.express2HShopeeNightStartMin = next;
+    [self updateValueLabels];
+    [_cfg saveToDiskAndNotify:YES];
+    [self refreshStatusAndLogs];
+}
+
+- (void)stepExp2HShopeeNightEnd:(UIButton *)sender {
+    NSInteger next = ((_cfg.express2HShopeeNightEndMin + sender.tag) % 1440 + 1440) % 1440;
+    _cfg.express2HShopeeNightEndMin = next;
+    [self updateValueLabels];
+    [_cfg saveToDiskAndNotify:YES];
     [self refreshStatusAndLogs];
 }
 

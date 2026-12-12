@@ -24,6 +24,8 @@ typedef NS_ENUM(NSInteger, OrderActionType) {
 @property (nonatomic, assign) OrderActionType orderAction;
 @property (nonatomic, assign) BOOL isGreenFood;
 @property (nonatomic, assign) BOOL isPassengerBike;
+@property (nonatomic, assign) BOOL isExpress2H;
+@property (nonatomic, assign) BOOL isShopeeExpress2H;
 @property (nonatomic, copy)   NSString *detectedServiceTitle;
 @property (nonatomic, assign) NSInteger detectedPriceVND;
 @property (nonatomic, assign) CGPoint orderTargetPoint;
@@ -106,6 +108,19 @@ typedef NS_ENUM(NSInteger, OrderActionType) {
                                               outReason:(NSString * __strong *)outReason
                                 outIsARRecoveryOverride:(BOOL *)outAROverride
                                     outIsAR50CliffHold:(BOOL *)outCliffHold;
+
+- (OrderActionType)evaluateNonFoodActionForSniffedOrder:(GSMSniffedOrder *)sniffed
+                                                 config:(FilterConfig *)config
+                                               nowEpoch:(double)nowEpoch
+                                             tzOverride:(NSTimeZone *)tzOverride
+                                              outReason:(NSString * __strong *)outReason
+                                outIsARRecoveryOverride:(BOOL *)outAROverride
+                                    outIsAR50CliffHold:(BOOL *)outCliffHold;
+
+- (BOOL)headerNormIndicatesExpress2H:(NSString *)hNorm;
+- (BOOL)isNightShopee2HBlockActiveAtEpoch:(double)epoch
+                                   config:(FilterConfig *)config
+                               tzOverride:(NSTimeZone *)tzOverride;
 
 - (OrderActionType)evaluateGreenFoodSniffedOrder:(GSMSniffedOrder *)sniffed
                                           config:(FilterConfig *)config

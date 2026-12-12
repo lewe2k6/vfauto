@@ -7,7 +7,7 @@
 #ifdef MAP_RELAY_STANDALONE
 #define kAppBundleID            @"com.vn.utility.maprelay"
 #define kAppBundleFolderName    @"BanMapXanh.app"
-#define kCurrentDaemonVersion   @"5.6.2"
+#define kCurrentDaemonVersion   @"5.6.3"
 #define kConfigPlistPath        @"/var/mobile/Library/Preferences/com.vn.utility.maprelay.plist"
 #define kRuntimeStatePath       @"/var/mobile/Library/Preferences/com.vn.utility.maprelay.state.plist"
 #define kMapRelayQueuePath      @"/var/mobile/Library/Preferences/com.vn.utility.maprelay.maprelay.plist"
@@ -29,7 +29,7 @@
 #else
 #define kAppBundleID            @"com.vn.utility.batterycheck"
 #define kAppBundleFolderName    @"PinNhietDo.app"
-#define kCurrentDaemonVersion   @"5.6.2"
+#define kCurrentDaemonVersion   @"5.6.3"
 #define kConfigPlistPath        @"/var/mobile/Library/Preferences/com.vn.utility.batterycheck.plist"
 #define kRuntimeStatePath       @"/var/mobile/Library/Preferences/com.vn.utility.batterycheck.state.plist"
 #define kMapRelayQueuePath      @"/var/mobile/Library/Preferences/com.vn.utility.batterycheck.maprelay.plist"
@@ -61,6 +61,7 @@
 #define kDefaultFoodChainKeywords @"phe la, katinat, ca phe muoi chu long, phuc long, koi the, the alley, gong cha, chagee, starbucks, lotteria, kfc, jollibee, mcdonald, popeyes, texas chicken, burger king, pizza 4p, pizza hut, domino, al fresco, the pizza company, pizza home, don chicken, com tho anh nguyen, com suon cay himc, com suon dao duy tu, bami king, kaoya, yu tang, haidilao, dookki, manwah, gogi house, kichi kichi, marukame"
 
 #define kDefaultExpressBlockedNotes @"tx den nha thuoc long chau"
+#define kKnownShopeePartnerUUID     @"db40d73e-1a81-430b-81d0-8d9593ca9109"
 
 typedef NS_ENUM(NSInteger, CoordMode) {
     CoordModeAutoOCRWithOffset = 0,
@@ -117,6 +118,17 @@ typedef NS_ENUM(NSInteger, ARRecoveryTier) {
 @property (nonatomic, assign) BOOL expressRejectCloserDropoff; // Default YES (Soft-reject [X] Express when deliveryDistKm < pickupDistKm)
 @property (nonatomic, assign) NSInteger expressCloserExemptFareVND; // Default 50000 (0 = no exemption; Express with fare >= this still accepts)
 @property (nonatomic, assign) BOOL expressCloserApplyToGroup;  // Default NO (Keep multi-stop Express 2H / Shopee Combo protected unless enabled)
+
+// 1B. Dual Express 2H Filters (Normal Customer Express 2H vs Shopee Seller/Buyer Express 2H)
+@property (nonatomic, assign) BOOL filterExpress2HNormalEnabled;      // Default NO (Filter Express 2H booked by normal customers)
+@property (nonatomic, assign) BOOL rejectAllExpress2HNormal;          // Default NO (Hard-block 100% normal Express 2H; AR Guard never auto-accepts, 50% cliff -> HOLD)
+@property (nonatomic, assign) NSInteger minExpress2HNormalPriceVND;   // Default 35000 (Accept normal Express 2H if original fare >= minExpress2HNormalPriceVND)
+@property (nonatomic, assign) BOOL filterExpress2HShopeeEnabled;      // Default NO (Filter Express 2H where sender="Shopee seller" / receiver="Shopee buyer" / Shopee UUID)
+@property (nonatomic, assign) BOOL rejectAllExpress2HShopee;          // Default NO (Hard-block 100% Shopee Express 2H; AR Guard never auto-accepts, 50% cliff -> HOLD)
+@property (nonatomic, assign) NSInteger minExpress2HShopeePriceVND;   // Default 35000 (Accept Shopee Express 2H if original fare >= minExpress2HShopeePriceVND)
+@property (nonatomic, assign) BOOL express2HShopeeNightAutoBlock;     // Default NO (Auto-activate 100% hard-block on Shopee Express 2H during closed-shop night window)
+@property (nonatomic, assign) NSInteger express2HShopeeNightStartMin; // Default 1200 (20:00 local VN time; 0..1439)
+@property (nonatomic, assign) NSInteger express2HShopeeNightEndMin;   // Default 480  (08:00 local VN time; 0..1439, wraps overnight when start > end)
 @property (nonatomic, assign) BOOL rejectAllFood;
 @property (nonatomic, assign) NSInteger minFoodPriceVND;       // Default 25000
 @property (nonatomic, assign) BOOL foodBlockMallAndBasement;   // Default YES (Hard-reject [X] TTTM / Basement / Booth on Pickup)
@@ -225,6 +237,42 @@ static inline NSString *LocalCalendarDateYMDForEpoch(double epochSec, NSTimeZone
     NSDateComponents *c = [cal components:(NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay) fromDate:dt];
     if (c.year < 2000 || c.month < 1 || c.month > 12 || c.day < 1 || c.day > 31) return @"";
     return [NSString stringWithFormat:@"%04ld-%02ld-%02ld", (long)c.year, (long)c.month, (long)c.day];
+}
+
+// Local minutes-of-day window check (0..1439, supports overnight wrap e.g. 20:00 -> 08:00 in VN systemTimeZone)
+static inline BOOL IsLocalTimeWithinNightWindow(double epochSec,
+                                                NSInteger startMin,
+                                                NSInteger endMin,
+                                                NSTimeZone *tzOverride) {
+    double useEpoch = (epochSec > 0.0) ? epochSec : [[NSDate date] timeIntervalSince1970];
+    NSTimeZone *tz = tzOverride;
+    if (!tz) {
+        static double sLastNightTZResetEpoch = 0.0;
+        if (fabs(useEpoch - sLastNightTZResetEpoch) >= 60.0) {
+            [NSTimeZone resetSystemTimeZone];
+            sLastNightTZResetEpoch = useEpoch;
+        }
+        tz = [NSTimeZone systemTimeZone];
+    }
+    NSCalendar *cal = [NSCalendar calendarWithIdentifier:NSCalendarIdentifierGregorian];
+    if (!cal) return NO;
+    cal.timeZone = tz ?: [NSTimeZone timeZoneForSecondsFromGMT:(7 * 3600)];
+    NSDate *dt = [NSDate dateWithTimeIntervalSince1970:useEpoch];
+    NSDateComponents *c = [cal components:(NSCalendarUnitHour | NSCalendarUnitMinute) fromDate:dt];
+    if (c.hour < 0 || c.hour > 23 || c.minute < 0 || c.minute > 59) return NO;
+    NSInteger curMin = c.hour * 60 + c.minute;
+    NSInteger s = ((startMin % 1440) + 1440) % 1440;
+    NSInteger e = ((endMin % 1440) + 1440) % 1440;
+    if (s == e) return YES;
+    if (s < e) {
+        return (curMin >= s && curMin < e);
+    }
+    return (curMin >= s || curMin < e);
+}
+
+static inline NSString *FormatMinutesOfDayHHMM(NSInteger mins) {
+    NSInteger m = ((mins % 1440) + 1440) % 1440;
+    return [NSString stringWithFormat:@"%02ld:%02ld", (long)(m / 60), (long)(m % 60)];
 }
 
 // Shared 00:00 daily rollover helper (used by pind worker, SecretConfigViewController UI, and verification suite).

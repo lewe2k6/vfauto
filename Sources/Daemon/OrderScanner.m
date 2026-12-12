@@ -32,6 +32,8 @@
 @property (nonatomic, strong) GSMSniffedOrder *sniffedOrder;
 @property (nonatomic, assign) BOOL isGreenFood;
 @property (nonatomic, assign) BOOL isPassengerBike;
+@property (nonatomic, assign) BOOL isExpress2H;
+@property (nonatomic, assign) BOOL isShopeeExpress2H;
 @property (nonatomic, assign) OrderActionType orderAction;
 @property (nonatomic, copy)   NSString *orderReason;
 @property (nonatomic, assign) double estimatedDistanceKm;
@@ -318,6 +320,47 @@
             [hNorm containsString:@"chuyenghep"] ||
             [hNorm containsString:@"dong gia"] ||
             [hNorm containsString:@"donggia"]);
+}
+
+- (BOOL)headerNormIndicatesExpress2H:(NSString *)hNorm {
+    if (!hNorm || hNorm.length == 0) return NO;
+    if ([self headerNormMatchesFood:hNorm]) return NO;
+    static NSRegularExpression *reHeader14h = nil;
+    static NSRegularExpression *reHeader2h = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        reHeader14h = [NSRegularExpression regularExpressionWithPattern:
+                       @"(?:^|[^0-9a-z])[14]\\s*h(?:$|[^0-9a-z])|(?:express|expres|expre|giao|xanh|nhanh|combo|sm)[\\s\\-_]*[14]\\s*h(?:$|[^0-9a-z])"
+                                                                options:0
+                                                                  error:nil];
+        reHeader2h = [NSRegularExpression regularExpressionWithPattern:
+                      @"(?:^|[^0-9a-z])2\\s*h(?:$|[^0-9a-z])|(?:express|expres|expre|giao|xanh|nhanh|combo|sm)[\\s\\-_]*2\\s*h(?:$|[^0-9a-z])"
+                                                               options:0
+                                                                 error:nil];
+    });
+    if ([reHeader14h firstMatchInString:hNorm options:0 range:NSMakeRange(0, hNorm.length)] != nil) {
+        return NO;
+    }
+    if ([reHeader2h firstMatchInString:hNorm options:0 range:NSMakeRange(0, hNorm.length)] != nil) {
+        return YES;
+    }
+    return ([hNorm containsString:@"2 gio"] ||
+            [hNorm containsString:@"2gio"] ||
+            [hNorm containsString:@"sameday"] ||
+            [hNorm containsString:@"same day"] ||
+            [hNorm containsString:@"trong ngay"]);
+}
+
+- (BOOL)isNightShopee2HBlockActiveAtEpoch:(double)epoch
+                                   config:(FilterConfig *)config
+                               tzOverride:(NSTimeZone *)tzOverride {
+    if (!config || !config.filterExpress2HShopeeEnabled || !config.express2HShopeeNightAutoBlock) {
+        return NO;
+    }
+    return IsLocalTimeWithinNightWindow(epoch,
+                                        config.express2HShopeeNightStartMin,
+                                        config.express2HShopeeNightEndMin,
+                                        tzOverride);
 }
 
 - (BOOL)headerNormIndicatesPassengerBike:(NSString *)hNorm {
@@ -627,7 +670,8 @@
     if (!config) return @"nil";
     ARRecoveryTier curTier = [self activeARRecoveryTier];
     BOOL cliffActive = [self activeWouldRejectBreach50FloorWithConfig:config outNextAR:NULL];
-    return [NSString stringWithFormat:@"%d|%d|%d|%ld|%d|%lu|%d|%ld|%d|%d|%ld|%d|%d|%ld|%d|%.2f|%lu|%lu|%d|%ld|%.1f|%d|%d",
+    BOOL nightShopee2HNow = [self isNightShopee2HBlockActiveAtEpoch:0.0 config:config tzOverride:nil];
+    return [NSString stringWithFormat:@"%d|%d|%d|%ld|%d|%lu|%d|%ld|%d|%d|%d|%ld|%d|%d|%ld|%d|%d|%d|%ld|%d|%d|%ld|%d|%.2f|%lu|%lu|%d|%ld|%.1f|%d|%d",
             config.autoAcceptBike ? 1 : 0,
             config.filterBikeEnabled ? 1 : 0,
             config.rejectAllBike ? 1 : 0,
@@ -637,6 +681,14 @@
             config.expressRejectCloserDropoff ? 1 : 0,
             (long)config.expressCloserExemptFareVND,
             config.expressCloserApplyToGroup ? 1 : 0,
+            config.filterExpress2HNormalEnabled ? 1 : 0,
+            config.rejectAllExpress2HNormal ? 1 : 0,
+            (long)config.minExpress2HNormalPriceVND,
+            config.filterExpress2HShopeeEnabled ? 1 : 0,
+            config.rejectAllExpress2HShopee ? 1 : 0,
+            (long)config.minExpress2HShopeePriceVND,
+            config.express2HShopeeNightAutoBlock ? 1 : 0,
+            nightShopee2HNow ? 1 : 0,
             config.rejectAllFood ? 1 : 0,
             (long)config.minFoodPriceVND,
             config.foodBlockMallAndBasement ? 1 : 0,
@@ -749,8 +801,113 @@ static inline NSString *arCliffBadgeTag(double nextAR) {
     return [NSString stringWithFormat:@"[GIỮ SÀN 50%%→%.1f%%]", nextAR];
 }
 
+- (OrderActionType)evaluateExpress2HBranchWithIsShopee:(BOOL)isShopee
+                                                  fare:(NSInteger)fare
+                                              discNote:(NSString *)discNote
+                                              svcLabel:(NSString *)svcLabel
+                                                config:(FilterConfig *)config
+                                           cliffBreach:(BOOL)cliffBreach
+                                        nextARIfReject:(double)nextARIfReject
+                                              nowEpoch:(double)nowEpoch
+                                            tzOverride:(NSTimeZone *)tzOverride
+                                             outReason:(NSString * __strong *)outReason
+                               outIsARRecoveryOverride:(BOOL *)outAROverride
+                                   outIsAR50CliffHold:(BOOL *)outCliffHold {
+    if (!config) return OrderActionNone;
+
+    BOOL enabled = NO;
+    BOOL hardRejectAll = NO;
+    NSInteger minPrice = 35000;
+    NSString *tag = @"Express 2H thường";
+    NSString *hardNote = @"Hủy sạch 100% Express 2H thường";
+
+    if (isShopee) {
+        enabled = config.filterExpress2HShopeeEnabled;
+        if (!enabled) return OrderActionNone;
+        BOOL nightForce = [self isNightShopee2HBlockActiveAtEpoch:nowEpoch config:config tzOverride:tzOverride];
+        hardRejectAll = (config.rejectAllExpress2HShopee || nightForce);
+        minPrice = config.minExpress2HShopeePriceVND;
+        tag = @"Express 2H Shopee";
+        hardNote = (nightForce && !config.rejectAllExpress2HShopee)
+            ? @"Giờ tối chặn 100% Shopee 2H"
+            : @"Hủy sạch 100% Shopee 2H";
+    } else {
+        enabled = config.filterExpress2HNormalEnabled;
+        if (!enabled) return OrderActionNone;
+        hardRejectAll = config.rejectAllExpress2HNormal;
+        minPrice = config.minExpress2HNormalPriceVND;
+        tag = @"Express 2H thường";
+        hardNote = @"Hủy sạch 100% Express 2H thường";
+    }
+
+    // Mode 1: Hard-Block 100% (manual or Shopee night window) — NEVER let AR Guard auto-accept closed shops!
+    // On 50% Cliff Breach: HOLD (no [X], no Accept) so driver decides manually without losing Auto-Accept unlock.
+    if (hardRejectAll) {
+        if (cliffBreach) {
+            if (outCliffHold) *outCliffHold = YES;
+            if (outReason) {
+                *outReason = [NSString stringWithFormat:@"[VÁCH 50%%] %@ (%@ • Bấm [X] tụt %.1f%% < 50%% bị khóa Auto!) -> DỪNG [X] TỰ CHỌN!",
+                              svcLabel, hardNote, nextARIfReject];
+            }
+            return OrderActionSkipDisabled;
+        }
+        if (outReason) {
+            *outReason = (fare > 0)
+                ? [NSString stringWithFormat:@"%@ (%ldđ%@ - %@) -> BẤM [X]", svcLabel, (long)fare, discNote, hardNote]
+                : [NSString stringWithFormat:@"%@ (%@) -> BẤM [X]", svcLabel, hardNote];
+        }
+        return OrderActionTapRejectX;
+    }
+
+    // Mode 2: Price Threshold Filter (Accept if fare >= minPrice, Soft-Reject if fare < minPrice)
+    if (fare <= 0) {
+        if (outReason) *outReason = [NSString stringWithFormat:@"Đang chờ giá đơn %@...", tag];
+        return OrderActionWaitRetryPrice;
+    }
+    if (fare < minPrice) {
+        ARRecoveryTier arTier = config.arGuardEnabled ? [self activeARRecoveryTier] : ARRecoveryTierNormal;
+        double arPct          = [self activeAREffectivePct];
+        if (arTier != ARRecoveryTierNormal || cliffBreach) {
+            NSString *badge = cliffBreach ? arCliffBadgeTag(nextARIfReject) : arBadgeTag(arTier, arPct);
+            if (!config.autoAcceptBike) {
+                if (outReason) *outReason = [NSString stringWithFormat:@"%@ %@ (Tự nhận đang TẮT)", badge, svcLabel];
+                return OrderActionSkipDisabled;
+            }
+            if (outAROverride) *outAROverride = YES;
+            if (outReason) {
+                *outReason = [NSString stringWithFormat:@"%@ %@ (%ldđ%@ < %ldđ - Lọc %@) -> NHẬN KÉO TỈ LỆ",
+                              badge, svcLabel, (long)fare, discNote, (long)minPrice, tag];
+            }
+            return OrderActionTapAccept;
+        }
+        if (outReason) {
+            *outReason = [NSString stringWithFormat:@"%@ (%ldđ%@ < %ldđ - Lọc %@) -> BẤM [X]",
+                          svcLabel, (long)fare, discNote, (long)minPrice, tag];
+        }
+        return OrderActionTapRejectX;
+    }
+
+    return OrderActionNone;
+}
+
 - (OrderActionType)evaluateNonFoodActionForSniffedOrder:(GSMSniffedOrder *)sniffed
                                                  config:(FilterConfig *)config
+                                              outReason:(NSString * __strong *)outReason
+                                outIsARRecoveryOverride:(BOOL *)outAROverride
+                                    outIsAR50CliffHold:(BOOL *)outCliffHold {
+    return [self evaluateNonFoodActionForSniffedOrder:sniffed
+                                               config:config
+                                             nowEpoch:0.0
+                                           tzOverride:nil
+                                            outReason:outReason
+                              outIsARRecoveryOverride:outAROverride
+                                  outIsAR50CliffHold:outCliffHold];
+}
+
+- (OrderActionType)evaluateNonFoodActionForSniffedOrder:(GSMSniffedOrder *)sniffed
+                                                 config:(FilterConfig *)config
+                                               nowEpoch:(double)nowEpoch
+                                             tzOverride:(NSTimeZone *)tzOverride
                                               outReason:(NSString * __strong *)outReason
                                 outIsARRecoveryOverride:(BOOL *)outAROverride
                                     outIsAR50CliffHold:(BOOL *)outCliffHold {
@@ -789,6 +946,25 @@ static inline NSString *arCliffBadgeTag(double nextAR) {
                     : [NSString stringWithFormat:@"%@ (Ghi chú cấm: '%@') -> BẤM [X]", svcLabel, blockedNoteKw];
             }
             return OrderActionTapRejectX;
+        }
+
+        // 1A. Dual Express 2H Filters (Normal Customer Express 2H vs Shopee Seller/Buyer Express 2H)
+        if (sniffed.isExpress2H) {
+            OrderActionType exp2HAct = [self evaluateExpress2HBranchWithIsShopee:sniffed.isShopeeExpress2H
+                                                                            fare:fare
+                                                                        discNote:discNote
+                                                                        svcLabel:svcLabel
+                                                                          config:config
+                                                                     cliffBreach:cliffBreach
+                                                                  nextARIfReject:nextARIfReject
+                                                                        nowEpoch:nowEpoch
+                                                                      tzOverride:tzOverride
+                                                                       outReason:outReason
+                                                         outIsARRecoveryOverride:outAROverride
+                                                             outIsAR50CliffHold:outCliffHold];
+            if (exp2HAct != OrderActionNone) {
+                return exp2HAct;
+            }
         }
 
         // 1B. Express Closer Dropoff Filter (Soft Reject: deliveryDistKm < pickupDistKm)
@@ -1077,6 +1253,8 @@ static inline NSString *arCliffBadgeTag(double nextAR) {
     entry.sniffedOrder     = sniffed;
     entry.isGreenFood      = sniffed.isGreenFood;
     entry.isPassengerBike  = sniffed.isPassengerBike;
+    entry.isExpress2H      = sniffed.isExpress2H;
+    entry.isShopeeExpress2H = sniffed.isShopeeExpress2H;
     entry.pickupTitle      = pTit ?: @"";
     entry.pickupSubtitle   = pSub ?: @"";
     entry.dropoffTitle     = dTit ?: @"";
@@ -1464,10 +1642,12 @@ static inline NSString *arCliffBadgeTag(double nextAR) {
     res.hasOrderPopup          = YES;
     res.isGreenFood            = freshOrder.isGreenFood;
     res.isPassengerBike        = preEval.isPassengerBike;
+    res.isExpress2H            = preEval.isExpress2H;
+    res.isShopeeExpress2H      = preEval.isShopeeExpress2H;
     res.sniffedOrderId         = freshOrder.orderId;
     res.priceVerifiedByPayload = YES;
     res.detectedPriceVND       = freshOrigFare;
-    res.detectedServiceTitle   = joinedHeaderRaw.length > 0 ? joinedHeaderRaw : (freshOrder.serviceDisplayName ?: @"");
+    res.detectedServiceTitle   = (freshOrder.serviceDisplayName.length > 0) ? freshOrder.serviceDisplayName : (joinedHeaderRaw ?: @"");
     res.pickupTitle            = preEval.pickupTitle;
     res.pickupSubtitle         = preEval.pickupSubtitle;
     res.dropoffTitle           = preEval.dropoffTitle;
@@ -2392,16 +2572,33 @@ static inline NSString *arCliffBadgeTag(double nextAR) {
 
             BOOL isExpressDeliveryOnScreen = NO;
             BOOL isPassengerBikeOnScreen   = NO;
+            BOOL isExpress2HOnScreen       = NO;
+            BOOL isShopeeExpress2HOnScreen = NO;
             if (sniffed && (sniffed.isExpressDelivery || sniffed.isPassengerBike)) {
                 isExpressDeliveryOnScreen = sniffed.isExpressDelivery;
                 isPassengerBikeOnScreen   = sniffed.isPassengerBike;
+                isExpress2HOnScreen       = sniffed.isExpress2H;
+                isShopeeExpress2HOnScreen = sniffed.isShopeeExpress2H;
             } else {
                 isExpressDeliveryOnScreen = (!isConfirmedBikeByBody &&
                                              (hasDeliveryRoute || [self headerNormIndicatesExpress:joinedHeaderNorm]));
                 isPassengerBikeOnScreen   = (!isExpressDeliveryOnScreen &&
                                              (isConfirmedBikeByBody || [self headerNormIndicatesPassengerBike:joinedHeaderNorm]));
+                if (isExpressDeliveryOnScreen) {
+                    isExpress2HOnScreen = [self headerNormIndicatesExpress2H:joinedHeaderNorm];
+                }
             }
-            res.isPassengerBike = isPassengerBikeOnScreen;
+            if (isExpress2HOnScreen && !isShopeeExpress2HOnScreen) {
+                if ([GSMOrderPayloadSniffer textIndicatesShopeeSellerOrBuyer:pTit] ||
+                    [GSMOrderPayloadSniffer textIndicatesShopeeSellerOrBuyer:pSub] ||
+                    [GSMOrderPayloadSniffer textIndicatesShopeeSellerOrBuyer:dTit] ||
+                    [GSMOrderPayloadSniffer textIndicatesShopeeSellerOrBuyer:dSub]) {
+                    isShopeeExpress2HOnScreen = YES;
+                }
+            }
+            res.isPassengerBike   = isPassengerBikeOnScreen;
+            res.isExpress2H       = isExpress2HOnScreen;
+            res.isShopeeExpress2H = isShopeeExpress2HOnScreen;
 
             NSString *baseFp = [self buildOrderFingerprintForFood:NO
                                                          priceVND:detectedFare
@@ -2410,9 +2607,13 @@ static inline NSString *arCliffBadgeTag(double nextAR) {
             res.orderFingerprint = (sniffed.orderId.length == 26)
                 ? [NSString stringWithFormat:@"%@_%@", baseFp, sniffed.orderId]
                 : baseFp;
-            NSString *svcLabel = joinedHeaderRaw.length > 0
-                ? joinedHeaderRaw
-                : (isPassengerBikeOnScreen ? @"Green Bike" : @"Green Express");
+            // Prefer canonical JSON serviceDisplayName (e.g. "Green Express 2H") over noisy OCR COD subtitle!
+            NSString *svcLabel = (sniffed && sniffed.serviceDisplayName.length > 0)
+                ? sniffed.serviceDisplayName
+                : (joinedHeaderRaw.length > 0
+                    ? joinedHeaderRaw
+                    : (isPassengerBikeOnScreen ? @"Green Bike" : (isExpress2HOnScreen ? @"Green Express 2H" : @"Green Express")));
+            res.detectedServiceTitle = svcLabel;
 
             NSString *nonFoodDiscNote = discountNoteForSniffed(sniffed);
             double nextARIfRejectNF   = 100.0;
@@ -2448,12 +2649,56 @@ static inline NSString *arCliffBadgeTag(double nextAR) {
             }
 
             // If this is an Express / Delivery popup (NOT passenger Bike) and JSON payload hasn't flushed at frame 0-1,
-            // wait up to 2 fast ticks (~220ms) so Cache.db-wal / fsCachedData can confirm address_note & pickup_distance!
+            // wait up to 2 fast ticks (~220ms) so Cache.db-wal / fsCachedData can confirm address_note, Shopee seller/buyer & pickup_distance!
             if (!isPassengerBikeOnScreen && !sniffed && isExpressDeliveryOnScreen &&
-                (config.expressBlockLongChau || config.expressRejectCloserDropoff) && retryCount < 2) {
+                (config.expressBlockLongChau ||
+                 config.expressRejectCloserDropoff ||
+                 config.filterExpress2HNormalEnabled ||
+                 config.filterExpress2HShopeeEnabled) && retryCount < 2) {
                 res.orderAction = OrderActionWaitRetryPrice;
-                res.orderReason = @"Đang đọc JSON ngầm đơn Express (Kiểm tra ghi chú & khoảng cách nhận/giao)...";
+                res.orderReason = @"Đang đọc JSON ngầm đơn Express (Kiểm tra 2H/Shopee, ghi chú & khoảng cách)...";
                 return res;
+            }
+
+            // 1A. Dual Express 2H Filters (Normal Customer Express 2H vs Shopee Seller/Buyer Express 2H)
+            if (!isPassengerBikeOnScreen && isExpress2HOnScreen) {
+                NSString *exp2HReason = nil;
+                BOOL exp2HAROverride = NO;
+                BOOL exp2HCliffHold = NO;
+                OrderActionType exp2HAct = [self evaluateExpress2HBranchWithIsShopee:isShopeeExpress2HOnScreen
+                                                                                fare:detectedFare
+                                                                            discNote:nonFoodDiscNote
+                                                                            svcLabel:svcLabel
+                                                                              config:config
+                                                                         cliffBreach:cliffBreachNF
+                                                                      nextARIfReject:nextARIfRejectNF
+                                                                            nowEpoch:0.0
+                                                                          tzOverride:nil
+                                                                           outReason:&exp2HReason
+                                                             outIsARRecoveryOverride:&exp2HAROverride
+                                                                 outIsAR50CliffHold:&exp2HCliffHold];
+                if (exp2HAct != OrderActionNone) {
+                    if (exp2HAct == OrderActionTapRejectX && headerWasCoveredByBanner && retryCount < 4) {
+                        res.orderAction = OrderActionHeaderCovered;
+                        res.orderReason = [NSString stringWithFormat:@"%@ cần lọc nhưng Banner đang che nút [X] -> Vuốt hất Banner trước...", svcLabel];
+                        return res;
+                    }
+                    res.isARRecoveryOverride = exp2HAROverride;
+                    res.isAR50CliffHold      = exp2HCliffHold;
+                    res.orderAction          = exp2HAct;
+                    res.orderReason          = exp2HReason ?: @"";
+                    if (exp2HAct == OrderActionTapAccept) {
+                        res.orderTargetPoint = [self computeAcceptPointWithAcceptBlock:acceptBlock
+                                                                            screenSize:screenSize
+                                                                                config:config];
+                    } else if (exp2HAct == OrderActionTapRejectX) {
+                        res.orderTargetPoint = [self computeClosePointWithHeaderBlock:foodAnchorBlk
+                                                                         cuocPhiBlock:cuocPhiBlock
+                                                                           screenSize:screenSize
+                                                                               config:config];
+                    }
+                    return res;
+                }
             }
 
             // 1B. Express Closer Dropoff Filter (Soft Reject: deliveryDistKm < pickupDistKm)

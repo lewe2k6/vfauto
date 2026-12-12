@@ -12,6 +12,8 @@
 @property (nonatomic, assign) BOOL isBikeOrExpress;          // YES = Bike / Express / Express 2H / Taxi / Car (isPassengerBike || isExpressDelivery)
 @property (nonatomic, assign) BOOL isPassengerBike;          // YES = Passenger ride (Green Bike, Bike Plus, Tiết kiệm, Ưu tiên, Taxi/Car) — NOT Express/Food
 @property (nonatomic, assign) BOOL isExpressDelivery;        // YES = Parcel/Cargo delivery (Express, Express 1h/2h/4h, Siêu tốc, Giao hàng, Đơn ghép)
+@property (nonatomic, assign) BOOL isExpress2H;              // YES = Green Express 2H / Express 2H / Combo 2H / EXPRESS-SAMEDAY / Trong ngày (NEVER 1H/4H/Siêu tốc)
+@property (nonatomic, assign) BOOL isShopeeExpress2H;        // YES = isExpress2H && (sender "Shopee seller" || receiver "Shopee buyer" || Shopee partner UUID)
 @property (nonatomic, assign) BOOL isGroupOrder;             // YES = MDModels.GroupOrder (Express 2H / Grouped Food)
 @property (nonatomic, copy)   NSString *serviceTypeRaw;      // e.g. "EXPRESS-ONDEMAND", "FOOD-DELIVERY", "RIDE-TAXI"
 @property (nonatomic, copy)   NSString *serviceDisplayName;  // e.g. "Green Bike", "Express", "Green Food"
@@ -46,6 +48,7 @@
 @property (nonatomic, copy)   NSString *dropoffNote;
 @property (nonatomic, copy)   NSString *allNotesCombined;    // Aggregated address_note / note / instructions across all stops & sub-orders
 @property (nonatomic, copy)   NSString *allAddressesCombined;// Aggregated addresses across all stops & sub-orders (for GroupOrder coherence)
+@property (nonatomic, copy)   NSString *allStopNamesCombined;// Aggregated sender/receiver names across all stops & sub-orders (for Shopee seller/buyer detection)
 @property (nonatomic, assign) BOOL hasDropoffCoords;
 @property (nonatomic, assign) double dropoffLat;
 @property (nonatomic, assign) double dropoffLng;
@@ -95,6 +98,8 @@
 - (void)flushPendingDriverStatsProbes;
 
 // Exposed for unit/self-test verification of JSON parsing, raw buffer extraction, delta WAL reading & ULID decoding
++ (BOOL)textIndicatesShopeeSellerOrBuyer:(NSString *)rawText;
++ (BOOL)partnerIdIndicatesShopee:(NSString *)partnerId;
 + (double)decodeULIDTimestampEpoch:(NSString *)ulid;
 + (GSMSniffedOrder *)parseOrderFromJSONDictionary:(NSDictionary *)rootDict
                                         sourceTag:(NSString *)sourceTag;

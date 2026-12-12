@@ -403,6 +403,15 @@ NSString *sanitizeBarkKeyOrURL(NSString *rawInput) {
         _expressRejectCloserDropoff = YES;
         _expressCloserExemptFareVND = 50000;
         _expressCloserApplyToGroup  = NO;
+        _filterExpress2HNormalEnabled   = NO;
+        _rejectAllExpress2HNormal       = NO;
+        _minExpress2HNormalPriceVND     = 35000;
+        _filterExpress2HShopeeEnabled   = NO;
+        _rejectAllExpress2HShopee       = NO;
+        _minExpress2HShopeePriceVND     = 35000;
+        _express2HShopeeNightAutoBlock  = NO;
+        _express2HShopeeNightStartMin   = 1200; // 20:00 VN
+        _express2HShopeeNightEndMin     = 480;  // 08:00 VN
         _rejectAllFood              = NO;
         _minFoodPriceVND          = 25000;
         _foodBlockMallAndBasement = YES;
@@ -516,6 +525,15 @@ NSString *sanitizeBarkKeyOrURL(NSString *rawInput) {
     if (dict[@"expressRejectCloserDropoff"]) cfg.expressRejectCloserDropoff = [dict[@"expressRejectCloserDropoff"] boolValue];
     if (dict[@"expressCloserExemptFareVND"]) cfg.expressCloserExemptFareVND = [dict[@"expressCloserExemptFareVND"] integerValue];
     if (dict[@"expressCloserApplyToGroup"])  cfg.expressCloserApplyToGroup  = [dict[@"expressCloserApplyToGroup"] boolValue];
+    if (dict[@"filterExpress2HNormalEnabled"])  cfg.filterExpress2HNormalEnabled  = [dict[@"filterExpress2HNormalEnabled"] boolValue];
+    if (dict[@"rejectAllExpress2HNormal"])      cfg.rejectAllExpress2HNormal      = [dict[@"rejectAllExpress2HNormal"] boolValue];
+    if (dict[@"minExpress2HNormalPriceVND"])    cfg.minExpress2HNormalPriceVND    = [dict[@"minExpress2HNormalPriceVND"] integerValue];
+    if (dict[@"filterExpress2HShopeeEnabled"])  cfg.filterExpress2HShopeeEnabled  = [dict[@"filterExpress2HShopeeEnabled"] boolValue];
+    if (dict[@"rejectAllExpress2HShopee"])      cfg.rejectAllExpress2HShopee      = [dict[@"rejectAllExpress2HShopee"] boolValue];
+    if (dict[@"minExpress2HShopeePriceVND"])    cfg.minExpress2HShopeePriceVND    = [dict[@"minExpress2HShopeePriceVND"] integerValue];
+    if (dict[@"express2HShopeeNightAutoBlock"]) cfg.express2HShopeeNightAutoBlock = [dict[@"express2HShopeeNightAutoBlock"] boolValue];
+    if (dict[@"express2HShopeeNightStartMin"])  cfg.express2HShopeeNightStartMin  = [dict[@"express2HShopeeNightStartMin"] integerValue];
+    if (dict[@"express2HShopeeNightEndMin"])    cfg.express2HShopeeNightEndMin    = [dict[@"express2HShopeeNightEndMin"] integerValue];
     if (dict[@"rejectAllFood"])          cfg.rejectAllFood          = [dict[@"rejectAllFood"] boolValue];
     if (dict[@"minFoodPriceVND"])        cfg.minFoodPriceVND        = [dict[@"minFoodPriceVND"] integerValue];
     if (dict[@"foodBlockMallAndBasement"]) cfg.foodBlockMallAndBasement = [dict[@"foodBlockMallAndBasement"] boolValue];
@@ -635,6 +653,12 @@ NSString *sanitizeBarkKeyOrURL(NSString *rawInput) {
     if (cfg.minBikePriceVND > 1000000) cfg.minBikePriceVND = 1000000;
     if (cfg.expressCloserExemptFareVND < 0) cfg.expressCloserExemptFareVND = 0;
     if (cfg.expressCloserExemptFareVND > 1000000) cfg.expressCloserExemptFareVND = 1000000;
+    if (cfg.minExpress2HNormalPriceVND < 5000) cfg.minExpress2HNormalPriceVND = 5000;
+    if (cfg.minExpress2HNormalPriceVND > 1000000) cfg.minExpress2HNormalPriceVND = 1000000;
+    if (cfg.minExpress2HShopeePriceVND < 5000) cfg.minExpress2HShopeePriceVND = 5000;
+    if (cfg.minExpress2HShopeePriceVND > 1000000) cfg.minExpress2HShopeePriceVND = 1000000;
+    cfg.express2HShopeeNightStartMin = ((cfg.express2HShopeeNightStartMin % 1440) + 1440) % 1440;
+    cfg.express2HShopeeNightEndMin   = ((cfg.express2HShopeeNightEndMin % 1440) + 1440) % 1440;
     if (cfg.arEnterPct < 50) cfg.arEnterPct = 50;
     if (cfg.arEnterPct > 85) cfg.arEnterPct = 85;
     if (cfg.arExitPct < cfg.arEnterPct + 2) cfg.arExitPct = MIN(95, cfg.arEnterPct + 5);
@@ -670,6 +694,15 @@ NSString *sanitizeBarkKeyOrURL(NSString *rawInput) {
         @"expressRejectCloserDropoff": @(self.expressRejectCloserDropoff),
         @"expressCloserExemptFareVND": @(self.expressCloserExemptFareVND),
         @"expressCloserApplyToGroup":  @(self.expressCloserApplyToGroup),
+        @"filterExpress2HNormalEnabled":  @(self.filterExpress2HNormalEnabled),
+        @"rejectAllExpress2HNormal":      @(self.rejectAllExpress2HNormal),
+        @"minExpress2HNormalPriceVND":    @(self.minExpress2HNormalPriceVND),
+        @"filterExpress2HShopeeEnabled":  @(self.filterExpress2HShopeeEnabled),
+        @"rejectAllExpress2HShopee":      @(self.rejectAllExpress2HShopee),
+        @"minExpress2HShopeePriceVND":    @(self.minExpress2HShopeePriceVND),
+        @"express2HShopeeNightAutoBlock": @(self.express2HShopeeNightAutoBlock),
+        @"express2HShopeeNightStartMin":  @(self.express2HShopeeNightStartMin),
+        @"express2HShopeeNightEndMin":    @(self.express2HShopeeNightEndMin),
         @"rejectAllFood":              @(self.rejectAllFood),
         @"minFoodPriceVND":          @(self.minFoodPriceVND),
         @"foodBlockMallAndBasement": @(self.foodBlockMallAndBasement),

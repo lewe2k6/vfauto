@@ -19,6 +19,15 @@
         _expressRejectCloserDropoff = YES;
         _expressCloserExemptFareVND = 50000;
         _expressCloserApplyToGroup  = NO;
+        _filterExpress2HNormalEnabled   = NO;
+        _rejectAllExpress2HNormal       = NO;
+        _minExpress2HNormalPriceVND     = 35000;
+        _filterExpress2HShopeeEnabled   = NO;
+        _rejectAllExpress2HShopee       = NO;
+        _minExpress2HShopeePriceVND     = 35000;
+        _express2HShopeeNightAutoBlock  = NO;
+        _express2HShopeeNightStartMin   = 1200;
+        _express2HShopeeNightEndMin     = 480;
         _rejectAllFood              = NO;
         _minFoodPriceVND           = 25000;
         _foodBlockMallAndBasement  = YES;
@@ -438,10 +447,10 @@ int main(int argc, const char *argv[]) {
                     elapsedOfflineMs);
 
         // ---------------------------------------------------------------------
-        // TEST 11: v5.6.2 Regression Guards — Food Pause 'NGHỈ 120s' & Active Trip 'TRONG CUỐC' Pill Rendering
+        // TEST 11: v5.6.3 Regression Guards — Food Pause 'NGHỈ 120s' & Active Trip 'TRONG CUỐC' Pill Rendering
         // ---------------------------------------------------------------------
-        ASSERT_TRUE([kCurrentDaemonVersion isEqualToString:@"5.6.2"],
-                    "kCurrentDaemonVersion must be 5.6.2 (got %s)", [kCurrentDaemonVersion UTF8String]);
+        ASSERT_TRUE([kCurrentDaemonVersion isEqualToString:@"5.6.3"],
+                    "kCurrentDaemonVersion must be 5.6.3 (got %s)", [kCurrentDaemonVersion UTF8String]);
         CGImageRef imgPause = [StealthStatusPillHUD createPillBitmapWithText:@"NGHỈ 120s"
                                                                    isCompact:YES
                                                                        bgRed:0.15 bgGreen:0.10 bgBlue:0.03 bgAlpha:0.91
@@ -1669,6 +1678,248 @@ int main(int argc, const char *argv[]) {
         ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:expCloserOrd config:cfg outReason:&r24 outIsARRecoveryOverride:&ov24 outIsAR50CliffHold:&hold24] == OrderActionTapRejectX &&
                     hold24 == NO,
                     "At safe 10/8 (next=52.6%%), Express closer-dropoff MUST reject [X] normally");
+
+        [scanner disarmLiveARCounters];
+
+        // =====================================================================
+        // TEST 25: v5.6.3 Dual Express 2H Filters (Normal Customer vs Shopee Seller/Buyer)
+        //   + FSCache/CacheWAL Merge Preservation + Hard-Block vs AR Guard + Night Auto-Block
+        // =====================================================================
+        NSTimeZone *vnTZ25 = [NSTimeZone timeZoneForSecondsFromGMT:(7 * 3600)];
+        NSCalendar *cal25 = [NSCalendar calendarWithIdentifier:NSCalendarIdentifierGregorian];
+        cal25.timeZone = vnTZ25;
+        double (^vnEpoch25)(NSInteger, NSInteger, NSInteger, NSInteger, NSInteger) = ^double(NSInteger yr, NSInteger mo, NSInteger dy, NSInteger hr, NSInteger mn) {
+            NSDateComponents *dc = [[NSDateComponents alloc] init];
+            dc.year = yr; dc.month = mo; dc.day = dy; dc.hour = hr; dc.minute = mn; dc.second = 0;
+            return [[cal25 dateFromComponents:dc] timeIntervalSince1970];
+        };
+
+        // 25A: Exact JSON Classification — Shopee seller/buyer vs Normal Express 2H vs Express OnDemand / 1H / 4H
+        NSDictionary *exp2HShopee19kJson = @{
+            @"id": @"01HKCAB44HEK87D5KXJCF25A01",
+            @"service": @{ @"display_name": @"Green Express 2H", @"service_type": @"EXPRESS-SAMEDAY" },
+            @"partner_id": @"db40d73e-1a81-430b-81d0-8d9593ca9109",
+            @"fee": @{ @"total_fee": @19000, @"total_pay": @19000 },
+            @"distance": @4.2,
+            @"pickup_distance": @1.2,
+            @"path": @[
+                @{ @"type": @"PICK UP",  @"name": @"Shopee seller", @"short_address": @"Kho Quan Ao My Dinh" },
+                @{ @"type": @"DROP OFF", @"name": @"Shopee buyer",  @"short_address": @"120 Tran Duy Hung" }
+            ]
+        };
+        NSDictionary *exp2HShopeeByNameOnlyJson = @{
+            @"id": @"01HKCAB44HEK87D5KXJCF25A02",
+            @"service": @{ @"display_name": @"Green Express 2H", @"service_type": @"EXPRESS-SAMEDAY" },
+            @"fee": @{ @"total_fee": @75000, @"total_pay": @60000, @"total_discount": @15000 },
+            @"distance": @6.5,
+            @"pickup_distance": @1.5,
+            @"path": @[
+                @{ @"type": @"PICK UP",  @"name": @"Shopee seller", @"short_address": @"Shop Gia Dung Cau Giay" },
+                @{ @"type": @"DROP OFF", @"name": @"Shopee buyer",  @"short_address": @"88 Lang Ha" }
+            ]
+        };
+        NSDictionary *exp2HNormal19kJson = @{
+            @"id": @"01HKCAB44HEK87D5KXJCF25A03",
+            @"service": @{ @"display_name": @"Green Express 2H", @"service_type": @"EXPRESS-SAMEDAY" },
+            @"fee": @{ @"total_fee": @19000, @"total_pay": @19000 },
+            @"distance": @3.8,
+            @"pickup_distance": @1.0,
+            @"path": @[
+                @{ @"type": @"PICK UP",  @"name": @"Nguyen Van An", @"short_address": @"25 Hoang Quoc Viet" },
+                @{ @"type": @"DROP OFF", @"name": @"Tran Thi Binh", @"short_address": @"90 Xuan Thuy" }
+            ]
+        };
+        NSDictionary *exp2HNormal40kJson = @{
+            @"id": @"01HKCAB44HEK87D5KXJCF25A04",
+            @"service": @{ @"display_name": @"Green Express 2H", @"service_type": @"EXPRESS-SAMEDAY" },
+            @"fee": @{ @"total_fee": @40000, @"total_pay": @32000, @"total_discount": @8000 },
+            @"distance": @5.0,
+            @"pickup_distance": @1.2,
+            @"path": @[
+                @{ @"type": @"PICK UP",  @"name": @"Le Minh",  @"short_address": @"12 Chua Lang" },
+                @{ @"type": @"DROP OFF", @"name": @"Pham Lan", @"short_address": @"55 Nguyen Trai" }
+            ]
+        };
+        NSDictionary *expOnDemand20kJson = @{
+            @"id": @"01HKCAB44HEK87D5KXJCF25A05",
+            @"service": @{ @"display_name": @"Siêu tốc", @"service_type": @"EXPRESS-ONDEMAND" },
+            @"fee": @{ @"total_fee": @20000, @"total_pay": @20000 },
+            @"distance": @3.2,
+            @"pickup_distance": @0.9,
+            @"path": @[
+                @{ @"type": @"PICK UP",  @"name": @"Nguyen Hai", @"short_address": @"15 Thai Ha" },
+                @{ @"type": @"DROP OFF", @"name": @"Do Anh",     @"short_address": @"60 Lieu Giai" }
+            ]
+        };
+        NSDictionary *exp1hJson25 = @{
+            @"id": @"01HKCAB44HEK87D5KXJCF25A07",
+            @"service": @{ @"display_name": @"Green Express 1h", @"service_type": @"EXPRESS-1H" },
+            @"fee": @{ @"total_fee": @22000, @"total_pay": @22000 },
+            @"distance": @4.0,
+            @"pickup_distance": @1.0,
+            @"path": @[
+                @{ @"type": @"PICK UP",  @"name": @"Shop 1H", @"short_address": @"10 Kim Ma" },
+                @{ @"type": @"DROP OFF", @"name": @"Khach 1H", @"short_address": @"30 Doi Can" }
+            ]
+        };
+        NSDictionary *exp4hJson = @{
+            @"id": @"01HKCAB44HEK87D5KXJCF25A06",
+            @"service": @{ @"display_name": @"Express 4H", @"service_type": @"EXPRESS-4H" },
+            @"fee": @{ @"total_fee": @18000, @"total_pay": @18000 },
+            @"distance": @4.0,
+            @"pickup_distance": @1.0,
+            @"path": @[
+                @{ @"type": @"PICK UP",  @"name": @"Shop A", @"short_address": @"10 Kim Ma" },
+                @{ @"type": @"DROP OFF", @"name": @"Khach B", @"short_address": @"30 Doi Can" }
+            ]
+        };
+
+        GSMSniffedOrder *shp2H19k  = [GSMOrderPayloadSniffer parseOrderFromJSONDictionary:exp2HShopee19kJson sourceTag:@"FSCache"];
+        GSMSniffedOrder *shp2H75k  = [GSMOrderPayloadSniffer parseOrderFromJSONDictionary:exp2HShopeeByNameOnlyJson sourceTag:@"CacheWAL"];
+        GSMSniffedOrder *norm2H19k = [GSMOrderPayloadSniffer parseOrderFromJSONDictionary:exp2HNormal19kJson sourceTag:@"CacheWAL"];
+        GSMSniffedOrder *norm2H40k = [GSMOrderPayloadSniffer parseOrderFromJSONDictionary:exp2HNormal40kJson sourceTag:@"CacheWAL"];
+        GSMSniffedOrder *ondem20k  = [GSMOrderPayloadSniffer parseOrderFromJSONDictionary:expOnDemand20kJson sourceTag:@"CacheWAL"];
+        GSMSniffedOrder *exp1h25   = [GSMOrderPayloadSniffer parseOrderFromJSONDictionary:exp1hJson25 sourceTag:@"CacheWAL"];
+        GSMSniffedOrder *exp4hOrd  = [GSMOrderPayloadSniffer parseOrderFromJSONDictionary:exp4hJson sourceTag:@"CacheWAL"];
+
+        ASSERT_TRUE(shp2H19k.isExpressDelivery && shp2H19k.isExpress2H && shp2H19k.isShopeeExpress2H,
+                    "25A: Green Express 2H with Shopee seller/buyer + UUID must set isExpress2H=YES & isShopeeExpress2H=YES");
+        ASSERT_TRUE(shp2H75k.isExpressDelivery && shp2H75k.isExpress2H && shp2H75k.isShopeeExpress2H && shp2H75k.originalFareVND == 75000,
+                    "25A: Green Express 2H with Shopee seller/buyer (even without partner_id) must set isShopeeExpress2H=YES & originalFare=75000");
+        ASSERT_TRUE(norm2H19k.isExpressDelivery && norm2H19k.isExpress2H && !norm2H19k.isShopeeExpress2H,
+                    "25A: Normal customer Green Express 2H must set isExpress2H=YES & isShopeeExpress2H=NO");
+        ASSERT_TRUE(ondem20k.isExpressDelivery && !ondem20k.isExpress2H && !ondem20k.isShopeeExpress2H,
+                    "25A: EXPRESS-ONDEMAND Sieu toc must NEVER set isExpress2H=YES");
+        ASSERT_TRUE(exp1h25.isExpressDelivery && !exp1h25.isExpress2H && !exp4hOrd.isExpress2H,
+                    "25A: Express 1H and Express 4H must NEVER set isExpress2H=YES");
+
+        // 25B: FSCache -> CacheWAL merge preserves Shopee metadata when 1s-later CacheWAL omits partner_id & stop names!
+        GSMOrderPayloadSniffer *sniffer25 = [GSMOrderPayloadSniffer sharedSniffer];
+        [sniffer25 cacheParsedOrder:shp2H19k];
+        NSDictionary *partialWalSameId = @{
+            @"id": @"01HKCAB44HEK87D5KXJCF25A01",
+            @"service": @{ @"display_name": @"Green Express 2H", @"service_type": @"EXPRESS-SAMEDAY" },
+            @"fee": @{ @"total_fee": @19000, @"total_pay": @19000 },
+            @"distance": @4.2,
+            @"pickup_distance": @1.2
+        };
+        GSMSniffedOrder *walMerged = [GSMOrderPayloadSniffer parseOrderFromJSONDictionary:partialWalSameId sourceTag:@"CacheWAL"];
+        ASSERT_TRUE(!walMerged.isShopeeExpress2H && walMerged.partnerId.length == 0,
+                    "25B: Raw partial CacheWAL frame lacks partnerId and Shopee seller/buyer before cache merge");
+        [sniffer25 cacheParsedOrder:walMerged];
+        ASSERT_TRUE(walMerged.isExpress2H && walMerged.isShopeeExpress2H &&
+                    [walMerged.partnerId isEqualToString:kKnownShopeePartnerUUID] &&
+                    [walMerged.pickupName isEqualToString:@"Shopee seller"],
+                    "25B: cacheParsedOrder MUST merge & preserve Shopee seller/buyer + partnerId UUID from earlier FSCache frame");
+
+        // 25C: Independent Toggle — Block 100% Shopee 2H ONLY; Normal Express 2H & Sieu toc stay untouched!
+        FilterConfig *cfg25 = [[FilterConfig alloc] init];
+        cfg25.autoAcceptBike = YES;
+        cfg25.arGuardEnabled = YES;
+        cfg25.arHardFloor50Protect = YES;
+        cfg25.filterExpress2HNormalEnabled = NO;
+        cfg25.filterExpress2HShopeeEnabled = YES;
+        cfg25.rejectAllExpress2HShopee = YES;
+        [scanner setActiveARRecoveryTier:ARRecoveryTierNormal effectiveARPct:75.0 accepted:15 rejected:5];
+
+        NSString *r25 = nil; BOOL ov25 = NO; BOOL hold25 = NO;
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:shp2H19k config:cfg25 outReason:&r25 outIsARRecoveryOverride:&ov25 outIsAR50CliffHold:&hold25] == OrderActionTapRejectX && !ov25 && !hold25,
+                    "25C: Shopee 2H 19k MUST be rejected when rejectAllExpress2HShopee=YES");
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:shp2H75k config:cfg25 outReason:&r25 outIsARRecoveryOverride:&ov25 outIsAR50CliffHold:&hold25] == OrderActionTapRejectX,
+                    "25C: Even high-fare Shopee 2H 75k MUST be rejected when rejectAllExpress2HShopee=YES");
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:norm2H19k config:cfg25 outReason:&r25 outIsARRecoveryOverride:&ov25 outIsAR50CliffHold:&hold25] == OrderActionTapAccept,
+                    "25C: Normal customer Express 2H 19k MUST still ACCEPT when only Shopee 2H filter is ON");
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:ondem20k config:cfg25 outReason:&r25 outIsARRecoveryOverride:&ov25 outIsAR50CliffHold:&hold25] == OrderActionTapAccept,
+                    "25C: Personal Express Sieu toc 20k MUST still ACCEPT");
+
+        // 25D: Independent Toggle — Filter Normal Express 2H >= 35k ONLY; Shopee 2H stays untouched!
+        cfg25.filterExpress2HShopeeEnabled = NO;
+        cfg25.rejectAllExpress2HShopee = NO;
+        cfg25.filterExpress2HNormalEnabled = YES;
+        cfg25.rejectAllExpress2HNormal = NO;
+        cfg25.minExpress2HNormalPriceVND = 35000;
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:norm2H19k config:cfg25 outReason:&r25 outIsARRecoveryOverride:&ov25 outIsAR50CliffHold:&hold25] == OrderActionTapRejectX,
+                    "25D: Normal Express 2H 19k (< 35k) MUST reject");
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:norm2H40k config:cfg25 outReason:&r25 outIsARRecoveryOverride:&ov25 outIsAR50CliffHold:&hold25] == OrderActionTapAccept,
+                    "25D: Normal Express 2H 40k original fare (32k post-voucher >= 35k) MUST ACCEPT");
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:shp2H19k config:cfg25 outReason:&r25 outIsARRecoveryOverride:&ov25 outIsAR50CliffHold:&hold25] == OrderActionTapAccept,
+                    "25D: Shopee 2H 19k MUST still ACCEPT when only Normal Express 2H filter is ON");
+
+        // 25E: Both Enabled Simultaneously with Different Thresholds (Normal >= 30k, Shopee >= 50k)
+        cfg25.minExpress2HNormalPriceVND = 30000;
+        cfg25.filterExpress2HShopeeEnabled = YES;
+        cfg25.rejectAllExpress2HShopee = NO;
+        cfg25.minExpress2HShopeePriceVND = 50000;
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:norm2H40k config:cfg25 outReason:&r25 outIsARRecoveryOverride:&ov25 outIsAR50CliffHold:&hold25] == OrderActionTapAccept,
+                    "25E: Normal 2H 40k >= 30k MUST ACCEPT");
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:shp2H19k config:cfg25 outReason:&r25 outIsARRecoveryOverride:&ov25 outIsAR50CliffHold:&hold25] == OrderActionTapRejectX,
+                    "25E: Shopee 2H 19k < 50k MUST reject");
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:shp2H75k config:cfg25 outReason:&r25 outIsARRecoveryOverride:&ov25 outIsAR50CliffHold:&hold25] == OrderActionTapAccept,
+                    "25E: Shopee 2H 75k original fare >= 50k MUST ACCEPT");
+
+        // 25F: Hard-Block 100% NEVER auto-accepts during AR Recovery (53%) and HOLDS on 50% Cliff!
+        cfg25.rejectAllExpress2HShopee = YES;
+        [scanner setActiveARRecoveryTier:ARRecoveryTierSoftBike effectiveARPct:53.0 accepted:16 rejected:14];
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:shp2H19k config:cfg25 outReason:&r25 outIsARRecoveryOverride:&ov25 outIsAR50CliffHold:&hold25] == OrderActionTapRejectX && !ov25 && !hold25,
+                    "25F: Hard-block 100%% Shopee 2H MUST still REJECT during safe AR Recovery (53%% -> next 51.6%% >= 50%%)");
+        [scanner setActiveARRecoveryTier:ARRecoveryTierSoftAllClean effectiveARPct:50.0 accepted:10 rejected:10];
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:shp2H19k config:cfg25 outReason:&r25 outIsARRecoveryOverride:&ov25 outIsAR50CliffHold:&hold25] == OrderActionSkipDisabled && hold25 == YES && ov25 == NO,
+                    "25F: At 10/10 50%% cliff, Hard-block 100%% Shopee 2H MUST HOLD without tapping [X] or auto-accepting");
+
+        // 25G: Daytime Price Filter DOES relax to ACCEPT on AR Recovery / 50% Cliff to protect AR > 50%
+        cfg25.rejectAllExpress2HShopee = NO;
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:shp2H19k config:cfg25 outReason:&r25 outIsARRecoveryOverride:&ov25 outIsAR50CliffHold:&hold25] == OrderActionTapAccept && ov25 == YES && hold25 == NO,
+                    "25G: Daytime price-threshold Shopee 2H 19k MUST relax to ACCEPT at 10/10 cliff to protect AR >= 50%%");
+
+        // 25H: Overnight Night Auto-Block Window (20:00 -> 08:00 VN) for Shopee 2H ONLY!
+        [scanner setActiveARRecoveryTier:ARRecoveryTierNormal effectiveARPct:80.0 accepted:16 rejected:4];
+        cfg25.filterExpress2HShopeeEnabled = YES;
+        cfg25.rejectAllExpress2HShopee = NO;
+        cfg25.minExpress2HShopeePriceVND = 50000;
+        cfg25.express2HShopeeNightAutoBlock = YES;
+        cfg25.express2HShopeeNightStartMin = 1200; // 20:00
+        cfg25.express2HShopeeNightEndMin   = 480;  // 08:00
+        double t1959 = vnEpoch25(2026, 12, 12, 19, 59);
+        double t2000 = vnEpoch25(2026, 12, 12, 20, 0);
+        double t0230 = vnEpoch25(2026, 12, 13, 2, 30);
+        double t0759 = vnEpoch25(2026, 12, 13, 7, 59);
+        double t0800 = vnEpoch25(2026, 12, 13, 8, 0);
+        ASSERT_TRUE(![scanner isNightShopee2HBlockActiveAtEpoch:t1959 config:cfg25 tzOverride:vnTZ25], "25H: 19:59 VN must be outside 20:00->08:00 night block");
+        ASSERT_TRUE([scanner isNightShopee2HBlockActiveAtEpoch:t2000 config:cfg25 tzOverride:vnTZ25],  "25H: 20:00 VN must enter night block");
+        ASSERT_TRUE([scanner isNightShopee2HBlockActiveAtEpoch:t0230 config:cfg25 tzOverride:vnTZ25],  "25H: 02:30 VN (after midnight) must remain inside overnight block");
+        ASSERT_TRUE([scanner isNightShopee2HBlockActiveAtEpoch:t0759 config:cfg25 tzOverride:vnTZ25],  "25H: 07:59 VN must remain inside night block");
+        ASSERT_TRUE(![scanner isNightShopee2HBlockActiveAtEpoch:t0800 config:cfg25 tzOverride:vnTZ25], "25H: 08:00 VN must exit night block back to daytime fare filter");
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:shp2H75k config:cfg25 nowEpoch:t1959 tzOverride:vnTZ25 outReason:&r25 outIsARRecoveryOverride:&ov25 outIsAR50CliffHold:&hold25] == OrderActionTapAccept,
+                    "25H: At 19:59 VN, Shopee 2H 75k (>= 50k) MUST ACCEPT");
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:shp2H75k config:cfg25 nowEpoch:t2000 tzOverride:vnTZ25 outReason:&r25 outIsARRecoveryOverride:&ov25 outIsAR50CliffHold:&hold25] == OrderActionTapRejectX,
+                    "25H: At 20:00 VN, Shopee 2H 75k MUST hard-block [X] automatically");
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:norm2H40k config:cfg25 nowEpoch:t2000 tzOverride:vnTZ25 outReason:&r25 outIsARRecoveryOverride:&ov25 outIsAR50CliffHold:&hold25] == OrderActionTapAccept,
+                    "25H: At 20:00 VN, Normal Express 2H 40k MUST NOT be blocked by Shopee night window!");
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:shp2H75k config:cfg25 nowEpoch:t0800 tzOverride:vnTZ25 outReason:&r25 outIsARRecoveryOverride:&ov25 outIsAR50CliffHold:&hold25] == OrderActionTapAccept,
+                    "25H: At 08:00 VN, Shopee 2H 75k MUST return to daytime price filter -> ACCEPT");
+
+        // 25I: OCR Header Word Boundaries & Tier 1 Long Chau Precedence on High-Fare Express 2H
+        ASSERT_TRUE([scanner headerNormIndicatesExpress2H:@"green express 2h"], "25I: 'green express 2h' -> YES");
+        ASSERT_TRUE([scanner headerNormIndicatesExpress2H:@"combo 2h"],         "25I: 'combo 2h' -> YES");
+        ASSERT_TRUE([scanner headerNormIndicatesExpress2H:@"express sameday"],  "25I: 'express sameday' -> YES");
+        ASSERT_TRUE([scanner headerNormIndicatesExpress2H:@"giao trong ngay"],  "25I: 'giao trong ngay' -> YES");
+        ASSERT_TRUE(![scanner headerNormIndicatesExpress2H:@"green express 1h"], "25I: 'green express 1h' -> NO");
+        ASSERT_TRUE(![scanner headerNormIndicatesExpress2H:@"express 4h"],       "25I: 'express 4h' -> NO");
+        ASSERT_TRUE(![scanner headerNormIndicatesExpress2H:@"sieu toc 12h trua"], "25I: '12h' must NEVER false-match 2h");
+        ASSERT_TRUE(![scanner headerNormIndicatesExpress2H:@"green food"],       "25I: 'green food' -> NO");
+        NSDictionary *exp2HLongChau90k = @{
+            @"id": @"01HKCAB44HEK87D5KXJCF25I01",
+            @"service": @{ @"display_name": @"Green Express 2H", @"service_type": @"EXPRESS-SAMEDAY" },
+            @"fee": @{ @"total_fee": @90000, @"total_pay": @90000 },
+            @"path": @[
+                @{ @"type": @"PICK UP", @"name": @"Nguyen C", @"address_note": @"TX đến Nhà Thuốc Long Châu lấy hộp thuốc" },
+                @{ @"type": @"DROP OFF", @"name": @"Tran D", @"short_address": @"45 Nguyen Chi Thanh" }
+            ]
+        };
+        GSMSniffedOrder *lc2HOrd = [GSMOrderPayloadSniffer parseOrderFromJSONDictionary:exp2HLongChau90k sourceTag:@"CacheWAL"];
+        ASSERT_TRUE([scanner evaluateNonFoodActionForSniffedOrder:lc2HOrd config:cfg25 nowEpoch:t1959 tzOverride:vnTZ25 outReason:&r25 outIsARRecoveryOverride:&ov25 outIsAR50CliffHold:&hold25] == OrderActionTapRejectX &&
+                    [NormalizeVNText(r25) containsString:@"long chau"],
+                    "25I: Tier 1 Long Chau MUST still override high-fare 90k Express 2H");
 
         [scanner disarmLiveARCounters];
 

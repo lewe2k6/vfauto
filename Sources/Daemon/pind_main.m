@@ -786,7 +786,11 @@ static NSString *buildPillToastSummaryForOrder(ScreenAnalysis *ana, BOOL isAccep
 
     NSString *svcTitle = (ana.detectedServiceTitle ?: @"").lowercaseString;
     NSString *svcShort = @"Bike";
-    if ([svcTitle containsString:@"1h"] || [svcTitle containsString:@"1 h"]) {
+    if (ana && ana.isShopeeExpress2H) {
+        svcShort = @"Shopee 2H";
+    } else if (ana && ana.isExpress2H) {
+        svcShort = @"Exp 2H";
+    } else if ([svcTitle containsString:@"1h"] || [svcTitle containsString:@"1 h"]) {
         svcShort = @"Exp 1H";
     } else if ([svcTitle containsString:@"2h"] || [svcTitle containsString:@"2 h"]) {
         svcShort = @"Exp 2H";
@@ -807,6 +811,21 @@ static NSString *buildPillToastSummaryForOrder(ScreenAnalysis *ana, BOOL isAccep
             return (priceStr.length > 0)
                 ? [NSString stringWithFormat:@"%@ %@ Long Châu • %@", verb, svcShort, priceStr]
                 : [NSString stringWithFormat:@"%@ %@ Long Châu", verb, svcShort];
+        }
+        if ([reasonNorm containsString:@"gio toi chan 100%"]) {
+            return (priceStr.length > 0)
+                ? [NSString stringWithFormat:@"%@ %@ (Tối) • %@", verb, svcShort, priceStr]
+                : [NSString stringWithFormat:@"%@ %@ (Tối)", verb, svcShort];
+        }
+        if ([reasonNorm containsString:@"huy sach 100%"]) {
+            return (priceStr.length > 0)
+                ? [NSString stringWithFormat:@"%@ %@ (100%%) • %@", verb, svcShort, priceStr]
+                : [NSString stringWithFormat:@"%@ %@ (100%%)", verb, svcShort];
+        }
+        if ([reasonNorm containsString:@"loc express 2h"]) {
+            return (priceStr.length > 0)
+                ? [NSString stringWithFormat:@"%@ %@ • %@", verb, svcShort, priceStr]
+                : [NSString stringWithFormat:@"%@ %@", verb, svcShort];
         }
         if ([reasonNorm containsString:@"giao "] && [reasonNorm containsString:@"< nhan"]) {
             if (ana && ana.detectedPickupDistanceKm > 0.05 && ana.estimatedDistanceKm > 0.05) {

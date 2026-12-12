@@ -44,6 +44,41 @@ typedef kern_return_t (*mach_vm_read_overwrite_f)(
 @implementation GSMSniffedOrder
 @end
 
+static BOOL gsmNormHasExplicit1hOr4h(NSString *normStr) {
+    if (!normStr || normStr.length == 0) return NO;
+    static NSRegularExpression *re14h = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        re14h = [NSRegularExpression regularExpressionWithPattern:
+                 @"(?:^|[^0-9a-z])[14]\\s*h(?:$|[^0-9a-z])|(?:express|expres|expre|giao|xanh|nhanh|combo|sm)[\\s\\-_]*[14]\\s*h(?:$|[^0-9a-z])"
+                                                          options:0
+                                                            error:nil];
+    });
+    return ([re14h firstMatchInString:normStr options:0 range:NSMakeRange(0, normStr.length)] != nil);
+}
+
+static BOOL gsmNormMatchesExpress2H(NSString *normStr) {
+    if (!normStr || normStr.length == 0) return NO;
+    if (gsmNormHasExplicit1hOr4h(normStr)) return NO;
+    if ([normStr containsString:@"sameday"] ||
+        [normStr containsString:@"same day"] ||
+        [normStr containsString:@"same_day"] ||
+        [normStr containsString:@"2hour"] ||
+        [normStr containsString:@"2 gio"] ||
+        [normStr containsString:@"trong ngay"]) {
+        return YES;
+    }
+    static NSRegularExpression *re2h = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        re2h = [NSRegularExpression regularExpressionWithPattern:
+                @"(?:^|[^0-9a-z])2\\s*h(?:$|[^0-9a-z])|(?:express|expres|expre|giao|xanh|nhanh|combo|sm)[\\s\\-_]*2\\s*h(?:$|[^0-9a-z])"
+                                                         options:0
+                                                           error:nil];
+    });
+    return ([re2h firstMatchInString:normStr options:0 range:NSMakeRange(0, normStr.length)] != nil);
+}
+
 #pragma mark - Low-Level C Helpers (ULID & Fast Byte Search)
 
 static inline int crockfordBase32Value(char c) {
@@ -189,6 +224,26 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
 }
 
 #pragma mark - ULID Timestamp & JSON Parser
+
++ (BOOL)textIndicatesShopeeSellerOrBuyer:(NSString *)rawText {
+    if (!rawText || rawText.length == 0) return NO;
+    NSString *norm = NormalizeVNText(rawText);
+    if (norm.length == 0) return NO;
+    return ([norm containsString:@"shopee seller"] ||
+            [norm containsString:@"shoppe seller"] ||
+            [norm containsString:@"shopeeseller"] ||
+            [norm containsString:@"shopee buyer"] ||
+            [norm containsString:@"shoppe buyer"] ||
+            [norm containsString:@"shopeebuyer"]);
+}
+
++ (BOOL)partnerIdIndicatesShopee:(NSString *)partnerId {
+    if (!partnerId || partnerId.length == 0) return NO;
+    NSString *low = [partnerId.lowercaseString stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (low.length == 0) return NO;
+    return ([low containsString:kKnownShopeePartnerUUID] ||
+            [low containsString:@"shopee"]);
+}
 
 + (double)decodeULIDTimestampEpoch:(NSString *)ulid {
     if (!isValidGSMOrderULIDString(ulid)) return 0.0;
@@ -722,12 +777,33 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
     // the actual "TX đến Nhà Thuốc Long Châu..." note is stored inside orders[k].path[i].address_note!
     NSMutableArray<NSString *> *noteParts = [NSMutableArray arrayWithCapacity:6];
     NSMutableArray<NSString *> *addrParts = [NSMutableArray arrayWithCapacity:8];
+    NSMutableArray<NSString *> *nameParts = [NSMutableArray arrayWithCapacity:6];
 
     void (^appendUniqueStr)(NSMutableArray<NSString *> *, id) = ^(NSMutableArray<NSString *> *arr, id rawVal) {
         if (![rawVal isKindOfClass:[NSString class]]) return;
         NSString *trimmed = [(NSString *)rawVal stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
         if (trimmed.length > 0 && ![arr containsObject:trimmed]) {
             [arr addObject:trimmed];
+        }
+    };
+
+    void (^collectContactNamesFromDict)(NSDictionary *) = ^(NSDictionary *dict) {
+        if (![dict isKindOfClass:[NSDictionary class]]) return;
+        for (NSString *nk in @[@"name", @"full_name", @"fullName", @"contact_name", @"contactName",
+                               @"sender_name", @"senderName", @"receiver_name", @"receiverName",
+                               @"recipient_name", @"recipientName", @"user_name", @"customer_name"]) {
+            appendUniqueStr(nameParts, dict[nk]);
+        }
+        for (NSString *subK in @[@"contact", @"sender", @"receiver", @"recipient", @"customer", @"user"]) {
+            id subObj = dict[subK];
+            if ([subObj isKindOfClass:[NSDictionary class]]) {
+                NSDictionary *sd = (NSDictionary *)subObj;
+                appendUniqueStr(nameParts, sd[@"name"]);
+                appendUniqueStr(nameParts, sd[@"full_name"]);
+                appendUniqueStr(nameParts, sd[@"fullName"]);
+            } else if ([subObj isKindOfClass:[NSString class]]) {
+                appendUniqueStr(nameParts, subObj);
+            }
         }
     };
 
@@ -752,6 +828,19 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
                     ord.dropoffNote = spNote;
                 }
             }
+            NSString *spName = [sp[@"name"] isKindOfClass:[NSString class]] ? sp[@"name"] : @"";
+            if (spName.length == 0 && [sp[@"contact"] isKindOfClass:[NSDictionary class]]) {
+                id cn = ((NSDictionary *)sp[@"contact"])[@"name"];
+                if ([cn isKindOfClass:[NSString class]]) spName = cn;
+            }
+            if (spName.length > 0) {
+                if (ord.pickupName.length == 0 && [spType containsString:@"PICK"]) {
+                    ord.pickupName = spName;
+                } else if (ord.dropoffName.length == 0 && ([spType containsString:@"DROP"] || [spType containsString:@"END"])) {
+                    ord.dropoffName = spName;
+                }
+            }
+            collectContactNamesFromDict(sp);
             appendUniqueStr(addrParts, sp[@"name"]);
             appendUniqueStr(addrParts, sp[@"short_address"]);
             appendUniqueStr(addrParts, sp[@"address"]);
@@ -830,8 +919,19 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
         ord.subOrderIds = [subIds copy];
     }
 
+    collectContactNamesFromDict(d);
+    if (groupDataDict) collectContactNamesFromDict(groupDataDict);
+    if (ordersArr.count > 0) {
+        for (id subObj in ordersArr) {
+            if ([subObj isKindOfClass:[NSDictionary class]]) {
+                collectContactNamesFromDict((NSDictionary *)subObj);
+            }
+        }
+    }
+
     ord.allNotesCombined     = (noteParts.count > 0) ? [noteParts componentsJoinedByString:@" | "] : @"";
     ord.allAddressesCombined = (addrParts.count > 0) ? [addrParts componentsJoinedByString:@" | "] : @"";
+    ord.allStopNamesCombined = (nameParts.count > 0) ? [nameParts componentsJoinedByString:@" | "] : @"";
 
     // 4C. Extract Express / Partner Order Metadata (partner_id, partner_trip_id / package_code, orderStatus, pickupStatus)
     // Allows verifying in live logs whether server sends Shopee partner_trip_id before ARRIVED or only after "Lấy mã đơn".
@@ -897,6 +997,24 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
     ord.hasPartnerTripIdKey = foundPartnerTripKey;
     ord.orderStatus         = ordStat;
     ord.pickupStatus        = foundPickupStatus;
+
+    // 4D. Classify Express 2H (Normal vs Shopee seller/buyer) cleanly after stop names & partnerId are extracted
+    if (ord.isExpressDelivery && !ord.isGreenFood) {
+        BOOL has1h4h = gsmNormHasExplicit1hOr4h(normType) || gsmNormHasExplicit1hOr4h(normDisp);
+        BOOL match2HByService = !has1h4h && (gsmNormMatchesExpress2H(normType) || gsmNormMatchesExpress2H(normDisp));
+        BOOL matchShopeeActor = ([GSMOrderPayloadSniffer textIndicatesShopeeSellerOrBuyer:ord.pickupName] ||
+                                 [GSMOrderPayloadSniffer textIndicatesShopeeSellerOrBuyer:ord.dropoffName] ||
+                                 [GSMOrderPayloadSniffer textIndicatesShopeeSellerOrBuyer:ord.allStopNamesCombined]);
+        BOOL matchShopeePartner = [GSMOrderPayloadSniffer partnerIdIndicatesShopee:ord.partnerId];
+        BOOL match2HPartialFallback = (!has1h4h &&
+                                       ![normType containsString:@"ondemand"] &&
+                                       (matchShopeeActor || matchShopeePartner));
+        ord.isExpress2H       = (match2HByService || match2HPartialFallback);
+        ord.isShopeeExpress2H = (ord.isExpress2H && (matchShopeeActor || matchShopeePartner));
+    } else {
+        ord.isExpress2H       = NO;
+        ord.isShopeeExpress2H = NO;
+    }
 
     // 5. Extract Order Timestamp (dispatch_time / order_time / create_time / ULID 48-bit ms timestamp)
     double ts = 0.0;
@@ -1950,7 +2068,53 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
 
 - (void)cacheParsedOrder:(GSMSniffedOrder *)ord {
     if (!ord || ord.orderId.length != 26) return;
-    if (!_parsedOrderCache[ord.orderId]) {
+    GSMSniffedOrder *prev = _parsedOrderCache[ord.orderId];
+    if (prev && prev != ord && [prev.orderId isEqualToString:ord.orderId]) {
+        // Merge & preserve richer fields from earlier FSCache/CacheWAL frame for the same orderId
+        // (e.g., FSCache has partner_id UUID + "Shopee seller"/"Shopee buyer" while a 1s-later CacheWAL omits partner_id!)
+        if (ord.partnerId.length == 0 && prev.partnerId.length > 0) ord.partnerId = prev.partnerId;
+        if (ord.partnerTripId.length == 0 && prev.partnerTripId.length > 0) ord.partnerTripId = prev.partnerTripId;
+        if (!ord.hasPartnerTripIdKey && prev.hasPartnerTripIdKey) ord.hasPartnerTripIdKey = YES;
+        if (ord.serviceTypeRaw.length == 0 && prev.serviceTypeRaw.length > 0) ord.serviceTypeRaw = prev.serviceTypeRaw;
+        if (ord.serviceDisplayName.length == 0 && prev.serviceDisplayName.length > 0) ord.serviceDisplayName = prev.serviceDisplayName;
+        if (ord.pickupName.length == 0 && prev.pickupName.length > 0) ord.pickupName = prev.pickupName;
+        if (ord.dropoffName.length == 0 && prev.dropoffName.length > 0) ord.dropoffName = prev.dropoffName;
+        if (ord.pickupShortAddress.length == 0 && prev.pickupShortAddress.length > 0) ord.pickupShortAddress = prev.pickupShortAddress;
+        if (ord.pickupFullAddress.length == 0 && prev.pickupFullAddress.length > 0) ord.pickupFullAddress = prev.pickupFullAddress;
+        if (ord.dropoffShortAddress.length == 0 && prev.dropoffShortAddress.length > 0) ord.dropoffShortAddress = prev.dropoffShortAddress;
+        if (ord.dropoffFullAddress.length == 0 && prev.dropoffFullAddress.length > 0) ord.dropoffFullAddress = prev.dropoffFullAddress;
+        if (ord.pickupNote.length == 0 && prev.pickupNote.length > 0) ord.pickupNote = prev.pickupNote;
+        if (ord.dropoffNote.length == 0 && prev.dropoffNote.length > 0) ord.dropoffNote = prev.dropoffNote;
+        if (ord.allNotesCombined.length == 0 && prev.allNotesCombined.length > 0) {
+            ord.allNotesCombined = prev.allNotesCombined;
+        } else if (prev.allNotesCombined.length > 0 && ![ord.allNotesCombined containsString:prev.allNotesCombined]) {
+            ord.allNotesCombined = [NSString stringWithFormat:@"%@ | %@", ord.allNotesCombined, prev.allNotesCombined];
+        }
+        if (ord.allStopNamesCombined.length == 0 && prev.allStopNamesCombined.length > 0) {
+            ord.allStopNamesCombined = prev.allStopNamesCombined;
+        } else if (prev.allStopNamesCombined.length > 0 && ![ord.allStopNamesCombined containsString:prev.allStopNamesCombined]) {
+            ord.allStopNamesCombined = [NSString stringWithFormat:@"%@ | %@", ord.allStopNamesCombined, prev.allStopNamesCombined];
+        }
+        if (ord.allAddressesCombined.length == 0 && prev.allAddressesCombined.length > 0) ord.allAddressesCombined = prev.allAddressesCombined;
+        if (ord.originalFareVND <= 0 && prev.originalFareVND > 0) ord.originalFareVND = prev.originalFareVND;
+        if (ord.totalFeeVND <= 0 && prev.totalFeeVND > 0) ord.totalFeeVND = prev.totalFeeVND;
+        if (ord.totalPayVND <= 0 && prev.totalPayVND > 0) ord.totalPayVND = prev.totalPayVND;
+        if (ord.pickupDistanceKm <= 0.01 && prev.pickupDistanceKm > 0.01) ord.pickupDistanceKm = prev.pickupDistanceKm;
+        if (ord.serverDistanceKm <= 0.01 && prev.serverDistanceKm > 0.01) ord.serverDistanceKm = prev.serverDistanceKm;
+        if (ord.isExpressDelivery && !ord.isGreenFood) {
+            if (prev.isExpress2H) ord.isExpress2H = YES;
+            if (prev.isShopeeExpress2H) ord.isShopeeExpress2H = YES;
+            if (ord.isExpress2H && !ord.isShopeeExpress2H) {
+                if ([GSMOrderPayloadSniffer textIndicatesShopeeSellerOrBuyer:ord.pickupName] ||
+                    [GSMOrderPayloadSniffer textIndicatesShopeeSellerOrBuyer:ord.dropoffName] ||
+                    [GSMOrderPayloadSniffer textIndicatesShopeeSellerOrBuyer:ord.allStopNamesCombined] ||
+                    [GSMOrderPayloadSniffer partnerIdIndicatesShopee:ord.partnerId]) {
+                    ord.isShopeeExpress2H = YES;
+                }
+            }
+        }
+    }
+    if (!prev) {
         if (_parsedOrderLRU.count >= 24) {
             NSString *oldest = _parsedOrderLRU.firstObject;
             if (oldest) {
