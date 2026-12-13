@@ -2035,6 +2035,38 @@ int main(int argc, const char *argv[]) {
                     "27D: GiaGoc @2x 1-shot Original Fare popup bitmap must render cleanly at 686x196px (~525KB)");
         if (ggPopImg) CGImageRelease(ggPopImg);
 
+        // 27E: Compact Auto-Accepted ("Tự động nhận chuyến") array-wrapped payload using ONLY "total_fee" anchor (no fee_breakdown/service_type)
+        GSMOrderPayloadSniffer *ggSniff = [[GSMOrderPayloadSniffer alloc] init];
+        NSString *wal27Path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"test_giagoc_v11_autoaccept.wal"];
+        NSString *highULID = @"01JZ999999AAABBBCCCDDD27E1";
+        NSString *lowULID  = @"01JZ888888AAABBBCCCDDD27E2";
+        NSString *wal27Body = [NSString stringWithFormat:
+            @"RANDOM_WAL_HEADER\x01\x02{\"code\":0,\"data\":[{\"id\":\"%@\",\"status\":\"IN_PROCESS\",\"fee\":{\"total_fee\":54000,\"total_pay\":39000},\"path\":[{\"type\":\"PICK UP\",\"name\":\"Quan Pho Ha Noi\"},{\"type\":\"DROP OFF\",\"name\":\"Khach Hang A\"}]}]}TAIL_PAD"
+            @"{\"id\":\"%@\",\"status\":\"ASSIGNED\",\"fee\":{\"total_fee\":72000,\"total_pay\":60000},\"path\":[{\"type\":\"PICK UP\",\"name\":\"Shopee seller\"},{\"type\":\"DROP OFF\",\"name\":\"Shopee buyer\"}]}",
+            highULID, lowULID];
+        [wal27Body writeToFile:wal27Path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+
+        NSMutableArray<GSMSniffedOrder *> *cands27A = [NSMutableArray array];
+        [ggSniff scanFileTailAtPath:wal27Path
+                          maxAgeSec:60.0
+                           nowEpoch:[[NSDate date] timeIntervalSince1970]
+                        targetULIDs:@[]
+                          sourceTag:@"CacheWAL"
+                     intoCandidates:cands27A];
+        BOOL foundHigh27 = NO, foundLow27 = NO;
+        for (GSMSniffedOrder *o in cands27A) {
+            if ([o.orderId isEqualToString:highULID] && o.originalFareVND == 54000 && o.totalPayVND == 39000) foundHigh27 = YES;
+            if ([o.orderId isEqualToString:lowULID] && o.originalFareVND == 72000 && o.totalPayVND == 60000) foundLow27 = YES;
+        }
+        ASSERT_TRUE(foundHigh27 && foundLow27,
+                    "27E: Compact total_fee Auto-Accept array-wrapped payload (IN_PROCESS & ASSIGNED) MUST both extract cleanly from WAL");
+
+        // 27F: Marking higher-ULID Order A handled MUST leave lower-ULID Auto-Accept Order B unhandled (never shadowed!)
+        [ggSniff markOrderHandled:highULID];
+        ASSERT_TRUE([ggSniff isOrderIdHandled:highULID] && ![ggSniff isOrderIdHandled:lowULID],
+                    "27F: Handling higher-ULID order MUST NOT mark or shadow lower-ULID re-dispatched/auto-accepted order");
+        [[NSFileManager defaultManager] removeItemAtPath:wal27Path error:nil];
+
         printf("==> Verification Suite Complete: %d passed, %d failed.\n", gPasses, gFailures);
         return (gFailures == 0) ? 0 : 1;
     }

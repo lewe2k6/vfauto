@@ -28,7 +28,7 @@
     _history = @[];
 
     self.view.backgroundColor = [UIColor colorWithRed:0.04 green:0.06 blue:0.10 alpha:1.0];
-    self.title = @"Soi Giá Gốc v1.0 (iPhone 6s Lite)";
+    self.title = @"Soi Giá Gốc v1.1 (iPhone 6s Lite)";
 
     [self buildUI];
     [self syncUIFromConfig];
@@ -76,13 +76,14 @@
     [st addArrangedSubview:_lblStatus];
 
     _lblCount = [[UILabel alloc] init];
-    _lblCount.font = [UIFont monospacedDigitSystemFontOfSize:12.0 weight:UIFontWeightMedium];
+    _lblCount.font = [UIFont monospacedDigitSystemFontOfSize:11.5 weight:UIFontWeightMedium];
     _lblCount.textColor = [UIColor colorWithWhite:0.78 alpha:1.0];
+    _lblCount.numberOfLines = 2;
     [st addArrangedSubview:_lblCount];
 
     _swMaster = [self addSwitchRowTo:st
                                title:@"Bật Soi Giá Gốc 24/7 (Chạy ngầm)"
-                            subtitle:@"Watchdog giữ sống y hệt PinNhietDo • Vuốt tắt app vẫn chạy (~4MB RAM, 0% CPU chờ)"
+                            subtitle:@"Canh FULL đơn (cả Tự động nhận chuyến) • Watchdog 24/7 (~4MB RAM)"
                               action:@selector(masterSwitchChanged)];
 
     _swPill = [self addSwitchRowTo:st
@@ -255,8 +256,9 @@
         _lblStatus.textColor = [UIColor colorWithWhite:0.62 alpha:1.0];
         _lblStatus.text = @"○ ĐANG TẮT (0 MB RAM)";
     }
-    _lblCount.text = [NSString stringWithFormat:@"Đơn đã soi hôm nay (%@): %ld đơn  •  100%% Read-Only / Offline",
-                      st.trackingDateYMD ?: @"", (long)st.seenCountToday];
+    NSString *contLine = (st.containerStatus.length > 0) ? st.containerStatus : @"Đang kiểm tra kết nối Xanh SM Driver...";
+    _lblCount.text = [NSString stringWithFormat:@"Đơn đã soi hôm nay (%@): %ld đơn  •  100%% Read-Only\n%@",
+                      st.trackingDateYMD ?: @"", (long)st.seenCountToday, contLine];
 
     _history = loadGiaGocHistoryRecords();
     _lblEmpty.hidden = (_history.count > 0);

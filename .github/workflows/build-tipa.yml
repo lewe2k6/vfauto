@@ -62,9 +62,9 @@ jobs:
       - name: Publish Direct Download Release for Safari iPhone
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v5.6.4-ts
-          name: "Pin & Nhiệt Độ v5.6.4 (Sổ Nhật Ký Full 7 Ngày + Telegram 0% Rate Limit) + Soi Giá Gốc v1.0 (iPhone 6s Siêu Nhẹ)"
-          body: "Bao gồm: (1) PinNhietDo_TS.tipa / .ipa v5.6.4 (Lưu Full Log 2 lớp theo ngày .log + .jsonl giữ 7 ngày không cắt 65 dòng, màn hình Sổ Nhật Ký Full Thẻ Đơn + Log Thô tô màu ngay trên iPhone, đồng bộ Telegram gom gói 6s & giãn nhịp >= 3.5s/tin + tự gửi file 00:00, kèm 2 bộ lọc Express 2H Người thường vs Shopee seller/buyer & DB 18.832 quán HN); (2) GiaGoc_TS.tipa / .ipa v1.0.0 (App độc lập siêu nhẹ tối ưu iPhone 6s A9 iOS 14+, 100% Read-Only Offline, Watchdog giữ chạy 24/7 + Cục Viên Thuốc + Popup Giá Gốc TO 3s tự tắt); (3) BanMap_TS.tipa / .ipa; (4) CoolDash6.ipa."
+          tag_name: v5.6.5-ts
+          name: "Soi Giá Gốc v1.1 (Fix Bắt FULL 100% Đơn Thật + Tự Động Nhận Chuyến) & Pin & Nhiệt Độ v5.6.4"
+          body: "Bản vá quan trọng cho GiaGocLive (Soi Giá Gốc v1.1.0 - iPhone 6s Ultra-Lite): (1) Fix lỗi chí mạng FilterConfig.masterEnabled=NO khiến bản v1.0 chỉ hiện Test mà không mở kqueue đọc đơn thật; (2) Bổ sung cơ chế kép kqueue (<1ms) + quét stat O(1) 450ms khi sáng màn hình & anchor total_fee để bắt trọn 100% mọi loại đơn kể cả đơn Tự động nhận chuyến (Auto-Accept), đơn nối chuyến và đơn đẩy lại có ULID thấp hơn; (3) Nâng bộ đệm đọc CacheWAL lên 256KB + lọc trạng thái đơn lịch sử COMPLETED/CANCELLED + warmup không báo nhầm đơn cũ lúc bật app; (4) Hiển thị trạng thái kết nối container Xanh SM Driver ngay trên màn hình chính. Đi kèm PinNhietDo v5.6.4 (Sổ Nhật Ký Full 7 ngày + Telegram 0% rate limit)."
           prerelease: false
           files: |
             build/PinNhietDo_TS.tipa

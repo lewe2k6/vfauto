@@ -135,7 +135,7 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
 
 #ifdef GIAGOC_ULTRA_LITE
 #define kMaxOrderJSONBytes    (48 * 1024)
-#define kMaxDiskTailReadBytes (128 * 1024)
+#define kMaxDiskTailReadBytes (256 * 1024)
 #else
 #define kHeapScanChunkBytes   (64 * 1024)
 #define kHeapScanOverlap      (8 * 1024)
@@ -1623,17 +1623,18 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
         }
     }
 
-    // 1B. Also scan for any recent JSON containing "fee_breakdown", "service_type", "shuttle_path", "fee_data", or "partner_trip_id"
-    static const char *kAnchors[5] = {
+    // 1B. Also scan for any recent JSON containing "fee_breakdown", "service_type", "shuttle_path", "fee_data", "partner_trip_id", or "total_fee"
+    static const char *kAnchors[6] = {
         "\"fee_breakdown\"",
         "\"service_type\"",
         "\"shuttle_path\"",
         "\"fee_data\"",
-        "\"partner_trip_id\""
+        "\"partner_trip_id\"",
+        "\"total_fee\""
     };
-    static const size_t kAnchorLens[5] = { 15, 14, 14, 10, 17 };
+    static const size_t kAnchorLens[6] = { 15, 14, 14, 10, 17, 11 };
 
-    for (int a = 0; a < 5; a++) {
+    for (int a = 0; a < 6; a++) {
         const char *needle = kAnchors[a];
         size_t needleLen   = kAnchorLens[a];
         const uint8_t *cur = buf;
@@ -2716,6 +2717,89 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
         [_lock unlock];
         [self flushPendingPartnerProbes];
     }
+}
+
+- (NSArray<GSMSniffedOrder *> *)warmupMarkExistingDiskOrdersWithConfig:(FilterConfig *)config
+                                                   staleOlderThanSec:(double)staleSec {
+    NSMutableArray<GSMSniffedOrder *> *freshLive = [NSMutableArray array];
+    double cutoff = (staleSec > 0.0) ? staleSec : 12.0;
+
+    [_lock lock];
+    @try {
+        double now = [[NSDate date] timeIntervalSince1970];
+        NSArray<NSString *> *activeULIDs = [self readActiveOrderULIDsFromPreferencesWithConfig:config];
+        NSMutableArray<GSMSniffedOrder *> *candidates = [NSMutableArray arrayWithCapacity:12];
+        [self scanDiskCachesWithConfig:config targetULIDs:activeULIDs intoCandidates:candidates];
+
+        // Mark stale active ULIDs in Preferences as handled so daemon boot never replays old trips
+        for (NSString *u in activeULIDs) {
+            double uEpoch = [GSMOrderPayloadSniffer decodeULIDTimestampEpoch:u];
+            if (uEpoch > 0.0 && fabs(now - uEpoch) > cutoff) {
+                [self addSingleIdToHandledSet:u];
+            }
+        }
+
+        for (GSMSniffedOrder *cand in candidates) {
+            if (!cand || cand.orderId.length != 26) continue;
+            double ordAge = (cand.orderTimestampEpoch > 0.0) ? fabs(now - cand.orderTimestampEpoch) : 9999.0;
+            if (ordAge > cutoff) {
+                [self addSingleIdToHandledSet:cand.orderId];
+                for (NSString *sid in cand.subOrderIds) {
+                    [self addSingleIdToHandledSet:sid];
+                }
+            } else {
+                [freshLive addObject:cand];
+            }
+        }
+        _latestSniffedOrder = nil;
+    } @catch (NSException *ex) {
+    } @finally {
+        [_lock unlock];
+    }
+    return [freshLive copy];
+}
+
+- (NSString *)resolvedContainerSummaryWithConfig:(FilterConfig *)config {
+    [_lock lock];
+    [self ensureGSMContainerPathsResolvedWithConfig:config];
+    NSString *cont  = _cachedContainerPath ?: @"";
+    NSString *cache = _cachedCacheDirPath ?: @"";
+    NSString *prefs = _cachedPrefsPlistPath ?: @"";
+    [_lock unlock];
+
+    if (cont.length == 0 && cache.length == 0) {
+        return @"⚠️ Chưa thấy container Xanh SM Driver (vn.gsm.md)";
+    }
+
+    __block BOOL hasWal = NO;
+    __block BOOL hasFs  = NO;
+    __block BOOL hasPrf = NO;
+    void (^checkBlock)(void) = ^{
+        if (cache.length > 0) {
+            NSString *walPath = [cache stringByAppendingPathComponent:@"Cache.db-wal"];
+            NSString *dbPath  = [cache stringByAppendingPathComponent:@"Cache.db"];
+            NSString *fsPath  = [cache stringByAppendingPathComponent:@"fsCachedData"];
+            hasWal = (access([walPath fileSystemRepresentation], R_OK) == 0 ||
+                      access([dbPath fileSystemRepresentation], R_OK) == 0);
+            hasFs  = (access([fsPath fileSystemRepresentation], R_OK) == 0);
+        }
+        if (prefs.length > 0) {
+            hasPrf = (access([prefs fileSystemRepresentation], R_OK) == 0);
+        }
+    };
+    checkBlock();
+    if (!hasWal && !hasFs && !hasPrf) {
+        [self performWithRootPrivileges:checkBlock];
+    }
+
+    NSMutableArray<NSString *> *parts = [NSMutableArray arrayWithCapacity:3];
+    if (hasWal) [parts addObject:@"CacheWAL ✓"];
+    if (hasFs)  [parts addObject:@"FSCache ✓"];
+    if (hasPrf) [parts addObject:@"Prefs ✓"];
+    if (parts.count == 0) {
+        return @"Xanh SM: Đã thấy app (mở Xanh SM Driver để tạo cache)";
+    }
+    return [NSString stringWithFormat:@"Xanh SM: Đã kết nối (%@)", [parts componentsJoinedByString:@" • "]];
 }
 
 @end

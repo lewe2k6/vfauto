@@ -97,6 +97,7 @@ static BOOL writeGiaGocPlistAtomically(NSDictionary *dict, NSString *path) {
         _workerHeartbeatEpoch = 0.0;
         _daemonBinaryPath = @"";
         _statusText = @"Đang tắt";
+        _containerStatus = @"Chưa kiểm tra Xanh SM Driver";
     }
     return self;
 }
@@ -110,6 +111,7 @@ static BOOL writeGiaGocPlistAtomically(NSDictionary *dict, NSString *path) {
     if (d[@"workerHeartbeatEpoch"]) st.workerHeartbeatEpoch = [d[@"workerHeartbeatEpoch"] doubleValue];
     if ([d[@"daemonBinaryPath"] isKindOfClass:[NSString class]]) st.daemonBinaryPath = d[@"daemonBinaryPath"];
     if ([d[@"statusText"] isKindOfClass:[NSString class]]) st.statusText = d[@"statusText"];
+    if ([d[@"containerStatus"] isKindOfClass:[NSString class]]) st.containerStatus = d[@"containerStatus"];
     return st;
 }
 
@@ -119,7 +121,8 @@ static BOOL writeGiaGocPlistAtomically(NSDictionary *dict, NSString *path) {
         @"trackingDateYMD":      self.trackingDateYMD ?: @"",
         @"workerHeartbeatEpoch": @(self.workerHeartbeatEpoch),
         @"daemonBinaryPath":     self.daemonBinaryPath ?: @"",
-        @"statusText":           self.statusText ?: @""
+        @"statusText":           self.statusText ?: @"",
+        @"containerStatus":      self.containerStatus ?: @""
     };
     writeGiaGocPlistAtomically(d, kGiaGocStatePath);
     if (sendNotify) {
@@ -134,6 +137,7 @@ static BOOL writeGiaGocPlistAtomically(NSDictionary *dict, NSString *path) {
 - (instancetype)init {
     self = [super init];
     if (self) {
+        _masterEnabled     = YES;
         _driverAppBundleID = @"vn.gsm.md";
         _driverAppExecName = @"GreenSMDriver";
     }
@@ -142,6 +146,7 @@ static BOOL writeGiaGocPlistAtomically(NSDictionary *dict, NSString *path) {
 + (instancetype)loadFromDisk {
     FilterConfig *fc = [[FilterConfig alloc] init];
     GiaGocConfig *gc = [GiaGocConfig loadFromDisk];
+    fc.masterEnabled = gc.masterEnabled;
     if (gc.driverAppBundleID.length > 0) fc.driverAppBundleID = gc.driverAppBundleID;
     return fc;
 }

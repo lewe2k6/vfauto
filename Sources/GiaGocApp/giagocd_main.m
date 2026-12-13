@@ -190,9 +190,25 @@ static int runWatchdogLoop(void) {
     return 0;
 }
 
+static BOOL isTerminalHistoricalOrderStatus(NSString *statusRaw) {
+    if (!statusRaw || statusRaw.length == 0) return NO;
+    NSString *up = [statusRaw.uppercaseString stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (up.length == 0) return NO;
+    return ([up containsString:@"COMPLET"] ||
+            [up containsString:@"CANCEL"] ||
+            [up containsString:@"FINISH"] ||
+            [up containsString:@"REJECT"] ||
+            [up containsString:@"EXPIR"] ||
+            [up containsString:@"TIMEOUT"] ||
+            [up containsString:@"FAIL"] ||
+            [up isEqualToString:@"DONE"] ||
+            [up isEqualToString:@"CLOSED"]);
+}
+
 // ---------------------------------------------------------------------------
-// ULTRA-LITE WORKER FOR iPHONE 6S (~3.5-4.5 MB RAM, 0.00% IDLE CPU)
-// Pure kqueue EVFILT_VNODE + Status Pill + 3s Static Original-Fare Popup
+// ULTRA-LITE WORKER FOR iPHONE 6S (~4 MB RAM, <0.1% UNLOCKED / 0.00% LOCKED CPU)
+// Hybrid kqueue EVFILT_VNODE (<1ms) + 450ms O(1) stat fallback -> 100% ALL Orders
+// (Manual Popup + Tự Động Nhận Chuyến / Auto-Accept + Chained / Re-dispatched!)
 // ---------------------------------------------------------------------------
 static int runWorkerLoop(void) {
     setsid();
@@ -216,20 +232,35 @@ static int runWorkerLoop(void) {
         state.seenCountToday = 0;
         state.trackingDateYMD = todayYMD;
     }
-    state.daemonBinaryPath = currentExecPath();
+
+    GSMOrderPayloadSniffer *sniffer = [GSMOrderPayloadSniffer sharedSniffer];
+    FilterConfig *(^buildSnifferConfig)(void) = ^FilterConfig *{
+        FilterConfig *fc = [[FilterConfig alloc] init];
+        fc.masterEnabled     = cfg.masterEnabled;
+        fc.driverAppBundleID = cfg.driverAppBundleID ?: @"vn.gsm.md";
+        return fc;
+    };
+
+    // Baseline warmup: silently mark old historical orders (>12s) in Cache.db-wal as handled
+    // so daemon boot never pops stale past trips, while capturing container connection health!
+    FilterConfig *bootFc = buildSnifferConfig();
+    NSArray<GSMSniffedOrder *> *bootLiveOrders = [sniffer warmupMarkExistingDiskOrdersWithConfig:bootFc staleOlderThanSec:12.0];
+    state.daemonBinaryPath     = currentExecPath();
     state.workerHeartbeatEpoch = [[NSDate date] timeIntervalSince1970];
-    state.statusText = @"Đang canh đơn 24/7 (0% CPU)";
+    state.containerStatus      = [sniffer resolvedContainerSummaryWithConfig:bootFc];
+    state.statusText           = @"Đang canh FULL đơn 24/7 (kể cả Tự động nhận)";
     [state saveStateAndNotify:YES];
 
     // Configure overlay for iPhone 6s / iPhone 8 (375x667 @2x)
     FarePopupOverlayHUD *hud = [FarePopupOverlayHUD sharedHUD];
     [hud configureWithLogicalScreenSize:CGSizeMake(375.0, 667.0) scale:2.0];
 
-    NSMutableSet<NSString *> *seenOrderIds = [NSMutableSet setWithCapacity:64];
-    NSMutableArray<NSString *> *seenLRU    = [NSMutableArray arrayWithCapacity:64];
+    NSMutableSet<NSString *> *seenOrderIds = [NSMutableSet setWithCapacity:96];
+    NSMutableArray<NSString *> *seenLRU    = [NSMutableArray arrayWithCapacity:96];
     NSLock *orderLock = [[NSLock alloc] init];
 
     __block BOOL popupShowingFlag = NO;
+    __block uint64_t popupGen = 0;
     __block BOOL lastLocked = isGiaGocScreenLocked();
 
     void (^refreshPillBlock)(void) = ^{
@@ -248,130 +279,177 @@ static int runWorkerLoop(void) {
         }
     };
 
-    refreshPillBlock();
+    // Unified handler for EVERY detected order (Manual Popup, Auto-Accept / Tự động nhận chuyến, Chained, Re-dispatched!)
+    void (^handleDetectedOrder)(GSMSniffedOrder *) = ^(GSMSniffedOrder *ord) {
+        if (!ord || ord.orderId.length != 26) return;
 
-    // Start 0%-CPU Kernel kqueue EVFILT_VNODE monitor from GSMOrderPayloadSniffer (-DGIAGOC_ULTRA_LITE=1)
-    GSMOrderPayloadSniffer *sniffer = [GSMOrderPayloadSniffer sharedSniffer];
-    [sniffer startRealtimeKernelMonitorWithConfigProvider:^FilterConfig *{
-        FilterConfig *fc = [[FilterConfig alloc] init];
-        fc.driverAppBundleID = cfg.driverAppBundleID ?: @"vn.gsm.md";
-        return fc;
-    } eventHandler:^(NSString *ambushULID, GSMSniffedOrder *preSniffedOrder) {
-        @autoreleasepool {
-            if (!preSniffedOrder || preSniffedOrder.orderId.length != 26) return;
-            NSInteger origFare = (preSniffedOrder.originalFareVND > 0)
-                ? preSniffedOrder.originalFareVND
-                : (preSniffedOrder.totalFeeVND > 0 ? preSniffedOrder.totalFeeVND : preSniffedOrder.totalPayVND);
-            if (origFare < 5000) return;
+        // Ignore completed/cancelled orders loaded when driver browses Trip History tab
+        if (isTerminalHistoricalOrderStatus(ord.orderStatus)) {
+            [sniffer markOrderHandled:ord.orderId];
+            return;
+        }
 
-            NSInteger payFare  = (preSniffedOrder.totalPayVND > 0) ? preSniffedOrder.totalPayVND : origFare;
-            NSInteger discount = (preSniffedOrder.discountVND > 0) ? preSniffedOrder.discountVND : ((origFare > payFare) ? (origFare - payFare) : 0);
+        NSInteger origFare = (ord.originalFareVND > 0)
+            ? ord.originalFareVND
+            : (ord.totalFeeVND > 0 ? ord.totalFeeVND : (ord.totalPayVND > 0 ? ord.totalPayVND : ord.baseFeeVND));
+        if (origFare < 5000) return;
 
-            NSString *svcTitle = preSniffedOrder.serviceDisplayName.length > 0
-                ? preSniffedOrder.serviceDisplayName
-                : (preSniffedOrder.isGreenFood ? @"Green Food" : (preSniffedOrder.isPassengerBike ? @"Green Bike" : @"Green Express"));
-            if (preSniffedOrder.isShopeeExpress2H && ![svcTitle.lowercaseString containsString:@"shopee"]) {
-                svcTitle = [NSString stringWithFormat:@"%@ [SHOPEE]", svcTitle];
-            }
+        // Mark handled in sniffer IMMEDIATELY so subsequent lower-ULID re-dispatched or auto-accepted
+        // orders are NEVER shadowed behind this order in candidates[]!
+        [sniffer markOrderHandled:ord.orderId];
 
-            NSMutableArray<NSString *> *kmParts = [NSMutableArray arrayWithCapacity:2];
-            if (preSniffedOrder.pickupDistanceKm > 0.05) {
-                [kmParts addObject:[NSString stringWithFormat:@"Đón %.1fkm", preSniffedOrder.pickupDistanceKm]];
-            }
-            if (preSniffedOrder.serverDistanceKm > 0.05) {
-                [kmParts addObject:[NSString stringWithFormat:@"Giao %.1fkm", preSniffedOrder.serverDistanceKm]];
-            }
-            NSString *routeMeta = [kmParts componentsJoinedByString:@" → "];
+        NSInteger payFare  = (ord.totalPayVND > 0) ? ord.totalPayVND : origFare;
+        NSInteger discount = (ord.discountVND > 0) ? ord.discountVND : ((origFare > payFare) ? (origFare - payFare) : 0);
 
-            NSString *detailLine = @"";
-            if (preSniffedOrder.pickupName.length > 0 && preSniffedOrder.dropoffName.length > 0) {
-                detailLine = [NSString stringWithFormat:@"%@ → %@", preSniffedOrder.pickupName, preSniffedOrder.dropoffName];
-            } else if (preSniffedOrder.pickupShortAddress.length > 0) {
-                detailLine = preSniffedOrder.pickupShortAddress;
-            } else if (preSniffedOrder.pickupName.length > 0) {
-                detailLine = preSniffedOrder.pickupName;
-            }
+        NSString *svcTitle = ord.serviceDisplayName.length > 0
+            ? ord.serviceDisplayName
+            : (ord.isGreenFood ? @"Green Food" : (ord.isPassengerBike ? @"Green Bike" : @"Green Express"));
+        if (ord.isShopeeExpress2H && ![svcTitle.lowercaseString containsString:@"shopee"]) {
+            svcTitle = [NSString stringWithFormat:@"%@ [SHOPEE]", svcTitle];
+        }
 
-            static NSDateFormatter *sTF = nil;
-            static dispatch_once_t tfOnce;
-            dispatch_once(&tfOnce, ^{
-                sTF = [[NSDateFormatter alloc] init];
-                sTF.dateFormat = @"HH:mm:ss";
-            });
+        NSMutableArray<NSString *> *kmParts = [NSMutableArray arrayWithCapacity:2];
+        if (ord.pickupDistanceKm > 0.05) {
+            [kmParts addObject:[NSString stringWithFormat:@"Đón %.1fkm", ord.pickupDistanceKm]];
+        }
+        if (ord.serverDistanceKm > 0.05) {
+            [kmParts addObject:[NSString stringWithFormat:@"Giao %.1fkm", ord.serverDistanceKm]];
+        }
+        NSString *routeMeta = [kmParts componentsJoinedByString:@" → "];
+
+        NSString *detailLine = @"";
+        if (ord.pickupName.length > 0 && ord.dropoffName.length > 0) {
+            detailLine = [NSString stringWithFormat:@"%@ → %@", ord.pickupName, ord.dropoffName];
+        } else if (ord.pickupShortAddress.length > 0) {
+            detailLine = ord.pickupShortAddress;
+        } else if (ord.pickupName.length > 0) {
+            detailLine = ord.pickupName;
+        }
+
+        static NSDateFormatter *sTF = nil;
+        static dispatch_once_t tfOnce;
+        dispatch_once(&tfOnce, ^{
+            sTF = [[NSDateFormatter alloc] init];
+            sTF.dateFormat = @"HH:mm:ss";
+        });
+
+        BOOL alreadySeen = NO;
+        double now = [[NSDate date] timeIntervalSince1970];
+
+        [orderLock lock];
+        @try {
             sTF.timeZone = [NSTimeZone systemTimeZone] ?: [NSTimeZone timeZoneForSecondsFromGMT:(7 * 3600)];
-            double now = [[NSDate date] timeIntervalSince1970];
-
             NSDictionary *histRec = @{
                 @"ts": @(now),
                 @"timeStr": [sTF stringFromDate:[NSDate dateWithTimeIntervalSince1970:now]] ?: @"",
-                @"orderId": preSniffedOrder.orderId,
+                @"orderId": ord.orderId,
                 @"service": svcTitle,
                 @"origFare": @(origFare),
                 @"payFare": @(payFare),
                 @"discount": @(discount),
-                @"pickupKm": @(round(preSniffedOrder.pickupDistanceKm * 10.0) / 10.0),
-                @"deliveryKm": @(round(preSniffedOrder.serverDistanceKm * 10.0) / 10.0),
+                @"pickupKm": @(round(ord.pickupDistanceKm * 10.0) / 10.0),
+                @"deliveryKm": @(round(ord.serverDistanceKm * 10.0) / 10.0),
                 @"detail": detailLine,
-                @"isShopee2H": @(preSniffedOrder.isShopeeExpress2H),
-                @"isFood": @(preSniffedOrder.isGreenFood)
+                @"isShopee2H": @(ord.isShopeeExpress2H),
+                @"isFood": @(ord.isGreenFood)
             };
 
-            [orderLock lock];
-            BOOL alreadySeen = [seenOrderIds containsObject:preSniffedOrder.orderId];
+            alreadySeen = [seenOrderIds containsObject:ord.orderId];
+            if (!alreadySeen && ord.subOrderIds.count > 0) {
+                for (NSString *sid in ord.subOrderIds) {
+                    if ([seenOrderIds containsObject:sid]) {
+                        alreadySeen = YES;
+                        break;
+                    }
+                }
+            }
             if (!alreadySeen) {
-                if (seenLRU.count >= 64) {
+                if (seenLRU.count >= 96) {
                     NSString *old = seenLRU.firstObject;
                     if (old) [seenOrderIds removeObject:old];
                     [seenLRU removeObjectAtIndex:0];
                 }
-                [seenOrderIds addObject:preSniffedOrder.orderId];
-                [seenLRU addObject:preSniffedOrder.orderId];
+                [seenOrderIds addObject:ord.orderId];
+                [seenLRU addObject:ord.orderId];
+                for (NSString *sid in ord.subOrderIds) {
+                    if (sid.length == 26) {
+                        [seenOrderIds addObject:sid];
+                    }
+                }
             }
-            [orderLock unlock];
 
             // Always update history ring (silently enriches if FSCache arrives after CacheWAL!)
             appendGiaGocHistoryRecord(histRec);
 
-            if (alreadySeen) {
-                notify_post(kGiaGocNotifyStats);
-                return;
+            if (!alreadySeen) {
+                NSString *curYMD = LocalCalendarDateYMDForEpoch(now, nil);
+                if (![state.trackingDateYMD isEqualToString:curYMD]) {
+                    state.seenCountToday = 0;
+                    state.trackingDateYMD = curYMD;
+                }
+                state.seenCountToday += 1;
+                state.workerHeartbeatEpoch = now;
+                [state saveStateAndNotify:YES];
             }
+        } @finally {
+            [orderLock unlock];
+        }
 
-            // Brand-new order -> increment counter + fire 1-shot 3s Original Fare Popup!
-            NSString *curYMD = LocalCalendarDateYMDForEpoch(now, nil);
-            if (![state.trackingDateYMD isEqualToString:curYMD]) {
-                state.seenCountToday = 0;
-                state.trackingDateYMD = curYMD;
-            }
-            state.seenCountToday += 1;
-            state.workerHeartbeatEpoch = now;
-            [state saveStateAndNotify:YES];
+        if (alreadySeen) {
+            notify_post(kGiaGocNotifyStats);
+            return;
+        }
 
-            if (!isGiaGocScreenLocked() && cfg.masterEnabled && cfg.farePopupEnabled) {
-                double dur = fmax(1.5, fmin(6.0, cfg.popupDurationSec));
-                popupShowingFlag = YES;
-                refreshPillBlock();
-                [hud showFarePopupWithOrigFare:origFare
-                                       payFare:payFare
-                                      discount:discount
-                                  serviceTitle:svcTitle
-                                     routeMeta:routeMeta
-                                    detailLine:detailLine
-                                    isShopee2H:preSniffedOrder.isShopeeExpress2H
-                                        isFood:preSniffedOrder.isGreenFood
-                                      position:cfg.popupPosition
-                                   durationSec:dur];
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((dur + 0.15) * NSEC_PER_SEC)), nQ, ^{
+        if (!isGiaGocScreenLocked() && cfg.masterEnabled && cfg.farePopupEnabled) {
+            double dur = fmax(1.5, fmin(6.0, cfg.popupDurationSec));
+            uint64_t myGen = ++popupGen;
+            popupShowingFlag = YES;
+            refreshPillBlock();
+            [hud showFarePopupWithOrigFare:origFare
+                                   payFare:payFare
+                                  discount:discount
+                              serviceTitle:svcTitle
+                                 routeMeta:routeMeta
+                                detailLine:detailLine
+                                isShopee2H:ord.isShopeeExpress2H
+                                    isFood:ord.isGreenFood
+                                  position:cfg.popupPosition
+                               durationSec:dur];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((dur + 0.15) * NSEC_PER_SEC)), nQ, ^{
+                if (popupGen == myGen) {
                     popupShowingFlag = NO;
                     refreshPillBlock();
-                });
+                }
+            });
+        } else {
+            refreshPillBlock();
+        }
+    };
+
+    refreshPillBlock();
+
+    // If a live order arrived right during daemon startup (<12s ago), show it immediately!
+    for (GSMSniffedOrder *liveOrd in bootLiveOrders) {
+        handleDetectedOrder(liveOrd);
+    }
+
+    // Layer A: 0%-CPU Kernel kqueue EVFILT_VNODE monitor (<1ms wakeup when CacheWAL / FSCache / Prefs writes)
+    [sniffer startRealtimeKernelMonitorWithConfigProvider:buildSnifferConfig
+                                             eventHandler:^(NSString *ambushULID, GSMSniffedOrder *preSniffedOrder) {
+        (void)ambushULID;
+        @autoreleasepool {
+            if (preSniffedOrder) {
+                handleDetectedOrder(preSniffedOrder);
             } else {
-                refreshPillBlock();
+                // Phase 1 ULID landed in Preferences before JSON hit CacheWAL -> quick retry peek
+                GSMSniffedOrder *peeked = [sniffer peekFreshUnverifiedOrderWithConfig:buildSnifferConfig() maxAgeSec:45.0];
+                if (peeked) handleDetectedOrder(peeked);
             }
         }
     }];
 
-    // Idle heartbeat & screen-unlock recovery loop (sleeps 1.5s per tick -> ~0.00% CPU on iPhone 6s A9!)
+    // Layer B: Lightweight O(1) stat-only fallback loop (450ms when unlocked -> <0.1% CPU; 1.5s when locked -> 0.00% CPU)
+    // Catches iOS APFS SQLite WAL mmap writes that skip EVFILT_VNODE NOTE_WRITE + Auto-Accepted orders!
     double lastHbSave = [[NSDate date] timeIntervalSince1970];
     while (!gShouldExit) {
         @autoreleasepool {
@@ -387,6 +465,7 @@ static int runWorkerLoop(void) {
             if (gTestPopup) {
                 gTestPopup = 0;
                 double dur = fmax(1.5, fmin(6.0, cfg.popupDurationSec));
+                uint64_t myGen = ++popupGen;
                 popupShowingFlag = YES;
                 refreshPillBlock();
                 [hud showFarePopupWithOrigFare:48000
@@ -400,8 +479,10 @@ static int runWorkerLoop(void) {
                                       position:cfg.popupPosition
                                    durationSec:dur];
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((dur + 0.15) * NSEC_PER_SEC)), nQ, ^{
-                    popupShowingFlag = NO;
-                    refreshPillBlock();
+                    if (popupGen == myGen) {
+                        popupShowingFlag = NO;
+                        refreshPillBlock();
+                    }
                 });
             }
 
@@ -417,6 +498,15 @@ static int runWorkerLoop(void) {
                 }
             }
 
+            if (!curLocked && cfg.masterEnabled) {
+                FilterConfig *pollFc = buildSnifferConfig();
+                for (int drain = 0; drain < 3; drain++) {
+                    GSMSniffedOrder *found = [sniffer peekFreshUnverifiedOrderWithConfig:pollFc maxAgeSec:45.0];
+                    if (!found) break;
+                    handleDetectedOrder(found);
+                }
+            }
+
             double now = [[NSDate date] timeIntervalSince1970];
             if ((now - lastHbSave) >= 12.0) {
                 NSString *curYMD = LocalCalendarDateYMDForEpoch(now, nil);
@@ -424,12 +514,15 @@ static int runWorkerLoop(void) {
                     state.seenCountToday = 0;
                     state.trackingDateYMD = curYMD;
                 }
+                NSString *newCont = [sniffer resolvedContainerSummaryWithConfig:buildSnifferConfig()];
+                BOOL contChanged = (newCont.length > 0 && ![newCont isEqualToString:state.containerStatus]);
+                if (newCont.length > 0) state.containerStatus = newCont;
                 state.workerHeartbeatEpoch = now;
-                [state saveStateAndNotify:NO];
+                [state saveStateAndNotify:contChanged];
                 lastHbSave = now;
             }
         }
-        usleep(1500000); // 1.5s sleep -> 0.00% CPU!
+        usleep(lastLocked ? 1500000 : 450000);
     }
 
     [sniffer stopRealtimeKernelMonitor];

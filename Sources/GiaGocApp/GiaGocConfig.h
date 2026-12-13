@@ -7,7 +7,7 @@
 
 #define kGiaGocBundleID         @"com.vn.utility.giagoc"
 #define kGiaGocAppFolderName    @"GiaGocLive.app"
-#define kGiaGocVersion          @"1.0.0"
+#define kGiaGocVersion          @"1.1.0"
 
 #define kGiaGocConfigPath       @"/var/mobile/Library/Preferences/com.vn.utility.giagoc.plist"
 #define kGiaGocStatePath        @"/var/mobile/Library/Preferences/com.vn.utility.giagoc.state.plist"
@@ -44,6 +44,7 @@ typedef NS_ENUM(NSInteger, GiaGocPopupPosition) {
 @property (nonatomic, assign) double workerHeartbeatEpoch;
 @property (nonatomic, copy)   NSString *daemonBinaryPath;
 @property (nonatomic, copy)   NSString *statusText;
+@property (nonatomic, copy)   NSString *containerStatus;
 
 + (instancetype)loadState;
 - (void)saveStateAndNotify:(BOOL)sendNotify;

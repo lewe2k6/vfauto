@@ -82,6 +82,14 @@
 - (GSMSniffedOrder *)peekFreshUnverifiedOrderWithConfig:(FilterConfig *)config
                                               maxAgeSec:(double)maxAgeSec;
 
+// One-shot startup warmup for standalone monitors (GiaGocLive): scans existing disk caches and marks historical
+// orders older than staleSec as handled so daemon boot never replays old orders, while returning any live ones.
+- (NSArray<GSMSniffedOrder *> *)warmupMarkExistingDiskOrdersWithConfig:(FilterConfig *)config
+                                                   staleOlderThanSec:(double)staleSec;
+
+// Returns a human-readable connection diagnostic for the target Green SM Driver container & cache files.
+- (NSString *)resolvedContainerSummaryWithConfig:(FilterConfig *)config;
+
 // Starts the 0%-CPU kernel kqueue (EVFILT_VNODE) 2-Phase monitor on Preferences & Cache.db-wal / fsCachedData.
 // Phase 1 fires when a new ULID lands in vn.gsm.md.plist; Phase 2 fires when the full Order JSON lands in Cache.db-wal.
 - (void)startRealtimeKernelMonitorWithConfigProvider:(FilterConfig *(^)(void))configProvider
