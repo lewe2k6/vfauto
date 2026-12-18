@@ -28,7 +28,7 @@
     _history = @[];
 
     self.view.backgroundColor = [UIColor colorWithRed:0.04 green:0.06 blue:0.10 alpha:1.0];
-    self.title = @"Soi Giá Gốc v1.1 (iPhone 6s Lite)";
+    self.title = @"Soi Giá Gốc v1.1.1 (iPhone 6s Lite)";
 
     [self buildUI];
     [self syncUIFromConfig];

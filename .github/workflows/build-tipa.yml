@@ -62,8 +62,8 @@ jobs:
       - name: Publish Direct Download Release for Safari iPhone
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v5.6.6-ts
-          name: "Pin & Nhiệt Độ v5.6.6 (Chuẩn GSM 3.21.1 + Fix Font Tiếng Việt Log/Telegram) & Soi Giá Gốc v1.1.1"
+          tag_name: v5.6.7-ts
+          name: "Pin & Nhiệt Độ v5.6.7 (Chuẩn GSM 3.21.1 + Fix Font Tiếng Việt Log/Telegram) & Soi Giá Gốc v1.1.1"
           body: "Cập nhật từ bản giải mã GSM Driver 3.21.1: (1) Bổ sung đọc trường auto_accept ([TỰ NHẬN]), shuttle_path_info cho GroupOrder & key kindRideOrderId trong MDStorage; (2) Sửa triệt để lỗi font/ký tự rác (©, •, Ngö, Phuròng, Thänh Phö Hà Nöi) khi fallback OCR trên iOS 14/15 giúp Sổ Nhật Ký và thẻ Telegram sạch đẹp chuẩn tiếng Việt; (3) Kèm Soi Giá Gốc v1.1 (iPhone 6s Ultra-Lite) bắt full 100% đơn thường + Tự động nhận chuyến."
           prerelease: false
           files: |
