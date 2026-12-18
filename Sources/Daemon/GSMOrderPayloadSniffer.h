@@ -15,6 +15,7 @@
 @property (nonatomic, assign) BOOL isExpress2H;              // YES = Green Express 2H / Express 2H / Combo 2H / EXPRESS-SAMEDAY / Trong ngày (NEVER 1H/4H/Siêu tốc)
 @property (nonatomic, assign) BOOL isShopeeExpress2H;        // YES = isExpress2H && (sender "Shopee seller" || receiver "Shopee buyer" || Shopee partner UUID)
 @property (nonatomic, assign) BOOL isGroupOrder;             // YES = MDModels.GroupOrder (Express 2H / Grouped Food)
+@property (nonatomic, assign) BOOL isAutoAccept;             // YES = MDModels auto_accept == true (Tự động nhận chuyến)
 @property (nonatomic, copy)   NSString *serviceTypeRaw;      // e.g. "EXPRESS-ONDEMAND", "FOOD-DELIVERY", "RIDE-TAXI"
 @property (nonatomic, copy)   NSString *serviceDisplayName;  // e.g. "Green Bike", "Express", "Green Food"
 @property (nonatomic, assign) NSInteger originalFareVND;     // Canonical pre-discount original fare (fee.total_fee -> total_pay+discount -> total_pay -> base_fee)

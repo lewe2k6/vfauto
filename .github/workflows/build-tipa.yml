@@ -62,9 +62,9 @@ jobs:
       - name: Publish Direct Download Release for Safari iPhone
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v5.6.5-ts
-          name: "Soi Giá Gốc v1.1 (Fix Bắt FULL 100% Đơn Thật + Tự Động Nhận Chuyến) & Pin & Nhiệt Độ v5.6.4"
-          body: "Bản vá quan trọng cho GiaGocLive (Soi Giá Gốc v1.1.0 - iPhone 6s Ultra-Lite): (1) Fix lỗi chí mạng FilterConfig.masterEnabled=NO khiến bản v1.0 chỉ hiện Test mà không mở kqueue đọc đơn thật; (2) Bổ sung cơ chế kép kqueue (<1ms) + quét stat O(1) 450ms khi sáng màn hình & anchor total_fee để bắt trọn 100% mọi loại đơn kể cả đơn Tự động nhận chuyến (Auto-Accept), đơn nối chuyến và đơn đẩy lại có ULID thấp hơn; (3) Nâng bộ đệm đọc CacheWAL lên 256KB + lọc trạng thái đơn lịch sử COMPLETED/CANCELLED + warmup không báo nhầm đơn cũ lúc bật app; (4) Hiển thị trạng thái kết nối container Xanh SM Driver ngay trên màn hình chính. Đi kèm PinNhietDo v5.6.4 (Sổ Nhật Ký Full 7 ngày + Telegram 0% rate limit)."
+          tag_name: v5.6.6-ts
+          name: "Pin & Nhiệt Độ v5.6.6 (Chuẩn GSM 3.21.1 + Fix Font Tiếng Việt Log/Telegram) & Soi Giá Gốc v1.1.1"
+          body: "Cập nhật từ bản giải mã GSM Driver 3.21.1: (1) Bổ sung đọc trường auto_accept ([TỰ NHẬN]), shuttle_path_info cho GroupOrder & key kindRideOrderId trong MDStorage; (2) Sửa triệt để lỗi font/ký tự rác (©, •, Ngö, Phuròng, Thänh Phö Hà Nöi) khi fallback OCR trên iOS 14/15 giúp Sổ Nhật Ký và thẻ Telegram sạch đẹp chuẩn tiếng Việt; (3) Kèm Soi Giá Gốc v1.1 (iPhone 6s Ultra-Lite) bắt full 100% đơn thường + Tự động nhận chuyến."
           prerelease: false
           files: |
             build/PinNhietDo_TS.tipa

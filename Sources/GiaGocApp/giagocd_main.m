@@ -307,6 +307,9 @@ static int runWorkerLoop(void) {
         if (ord.isShopeeExpress2H && ![svcTitle.lowercaseString containsString:@"shopee"]) {
             svcTitle = [NSString stringWithFormat:@"%@ [SHOPEE]", svcTitle];
         }
+        if (ord.isAutoAccept && ![svcTitle containsString:@"TỰ NHẬN"]) {
+            svcTitle = [NSString stringWithFormat:@"%@ [TỰ NHẬN]", svcTitle];
+        }
 
         NSMutableArray<NSString *> *kmParts = [NSMutableArray arrayWithCapacity:2];
         if (ord.pickupDistanceKm > 0.05) {

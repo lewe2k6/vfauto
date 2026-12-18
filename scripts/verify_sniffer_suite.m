@@ -1999,6 +1999,15 @@ int main(int argc, const char *argv[]) {
         ASSERT_TRUE(fabs([TelegramLogRelay parseRetryAfterFromResponseData:ra429] - 19.0) < 0.01,
                     "26D: parseRetryAfterFromResponseData must extract retry_after=19 from Telegram 429 JSON");
 
+        NSString *dirtyOCR = @"© Gân Men Barber Shop Ngö 279 Trân Cung Co Nhue 1 Ward, Phuròng Nghia Dô, Thänh Phö Hà Nöi, Viët Nam";
+        NSString *cleanOCR = [TelegramLogRelay cleanOCRAddressText:dirtyOCR];
+        ASSERT_TRUE(![cleanOCR hasPrefix:@"©"] &&
+                    [cleanOCR containsString:@"Ngõ 279"] &&
+                    [cleanOCR containsString:@"Phường Nghĩa Đô"] &&
+                    [cleanOCR containsString:@"Thành Phố Hà Nội"] &&
+                    [cleanOCR containsString:@"Việt Nam"],
+                    "26E: cleanOCRAddressText must strip leading ©/• icon noise and repair Vision en-US Vietnamese misreads (got: %s)", cleanOCR.UTF8String);
+
         // =====================================================================
         // TEST 27: GiaGocLive v1.0 (iPhone 6s Ultra-Lite) Status Pill & 3s Fare Popup Rendering + Geometry
         // =====================================================================
@@ -2066,6 +2075,23 @@ int main(int argc, const char *argv[]) {
         ASSERT_TRUE([ggSniff isOrderIdHandled:highULID] && ![ggSniff isOrderIdHandled:lowULID],
                     "27F: Handling higher-ULID order MUST NOT mark or shadow lower-ULID re-dispatched/auto-accepted order");
         [[NSFileManager defaultManager] removeItemAtPath:wal27Path error:nil];
+
+        // 27G: GSM 3.21.1 MDModels auto_accept=true + shuttle_path_info fallback parsing
+        NSDictionary *gsm321Payload = @{
+            @"id": @"01JZZZZZZZAAABBBCCCDDD27G1",
+            @"auto_accept": @YES,
+            @"service": @{ @"service_type": @"BIKE", @"display_name": @"Green Bike" },
+            @"fee": @{ @"total_fee": @31000, @"total_pay": @31000 },
+            @"shuttle_path_info": @[
+                @{ @"type": @"PICK UP", @"name": @"Quan A", @"short_address": @"279 Tran Cung" },
+                @{ @"type": @"DROP OFF", @"name": @"Khach B", @"short_address": @"36 Le Duc Tho" }
+            ]
+        };
+        GSMSniffedOrder *ord321 = [GSMOrderPayloadSniffer parseOrderFromJSONDictionary:gsm321Payload sourceTag:@"CacheWAL"];
+        ASSERT_TRUE(ord321 != nil && ord321.isAutoAccept && ord321.originalFareVND == 31000 &&
+                    [ord321.pickupShortAddress isEqualToString:@"279 Tran Cung"] &&
+                    [ord321.dropoffShortAddress isEqualToString:@"36 Le Duc Tho"],
+                    "27G: GSM 3.21.1 auto_accept=true & shuttle_path_info must parse cleanly");
 
         printf("==> Verification Suite Complete: %d passed, %d failed.\n", gPasses, gFailures);
         return (gFailures == 0) ? 0 : 1;

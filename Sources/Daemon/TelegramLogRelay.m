@@ -76,6 +76,70 @@ static const NSUInteger kTelegramMaxQueueItems  = 600;   // RAM ceiling when off
     return out;
 }
 
++ (NSString *)cleanOCRAddressText:(NSString *)raw {
+    if (!raw || raw.length == 0) return @"";
+    NSMutableString *s = [[raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] mutableCopy];
+
+    // 1. Strip leading OCR bullet/icon artifacts ("© ", "• ", "® ", "● ", "○ ", "@ ", "* ")
+    NSCharacterSet *prefixNoise = [NSCharacterSet characterSetWithCharactersInString:@"©®•●○▪◆@*- "];
+    while (s.length > 0 && [prefixNoise characterIsMember:[s characterAtIndex:0]]) {
+        [s deleteCharactersInRange:NSMakeRange(0, 1)];
+    }
+    if (s.length == 0) return @"";
+
+    // 2. Repair systematic Apple Vision en-US Vietnamese OCR diacritic misreads
+    NSArray<NSArray<NSString *> *> *repls = @[
+        @[@"Thänh Phö", @"Thành Phố"],
+        @[@"Thänh phö", @"Thành phố"],
+        @[@"thänh phö", @"thành phố"],
+        @[@"Hà Nöi", @"Hà Nội"],
+        @[@"Ha Nöi", @"Hà Nội"],
+        @[@"Viët Nam", @"Việt Nam"],
+        @[@"Phuròng", @"Phường"],
+        @[@"phuròng", @"phường"],
+        @[@"Phuòng", @"Phường"],
+        @[@"phuòng", @"phường"],
+        @[@"Phưòng", @"Phường"],
+        @[@"phưòng", @"phường"],
+        @[@"Đuròng", @"Đường"],
+        @[@"đuròng", @"đường"],
+        @[@"Duòng", @"Đường"],
+        @[@"duòng", @"đường"],
+        @[@"Đuòng", @"Đường"],
+        @[@"Quän ", @"Quận "],
+        @[@"quän ", @"quận "],
+        @[@"Huyën ", @"Huyện "],
+        @[@"huyën ", @"huyện "],
+        @[@"Ngö ", @"Ngõ "],
+        @[@"ngö ", @"ngõ "],
+        @[@"Ngäch ", @"Ngách "],
+        @[@"ngäch ", @"ngách "],
+        @[@"Nghia Dô", @"Nghĩa Đô"],
+        @[@"Tù Liêm", @"Từ Liêm"],
+        @[@"Co Nhue", @"Cổ Nhuế"],
+        @[@"Co Nhuê", @"Cổ Nhuế"],
+        @[@"Trân Cung", @"Trần Cung"],
+        @[@"Gân ", @"Gần "],
+        @[@"Dúc Tho", @"Đức Thọ"],
+        @[@"Khách San", @"Khách Sạn"],
+        @[@"Bënh Viën", @"Bệnh Viện"],
+        @[@"Truròng", @"Trường"],
+        @[@"Chö ", @"Chợ "]
+    ];
+    for (NSArray<NSString *> *pair in repls) {
+        [s replaceOccurrencesOfString:pair[0]
+                           withString:pair[1]
+                              options:0
+                                range:NSMakeRange(0, s.length)];
+    }
+
+    // Collapse duplicate spaces
+    while ([s rangeOfString:@"  "].location != NSNotFound) {
+        [s replaceOccurrencesOfString:@"  " withString:@" " options:0 range:NSMakeRange(0, s.length)];
+    }
+    return [s stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+}
+
 + (NSString *)formatOrderCardHTMLFromRecord:(NSDictionary *)rec {
     if (![rec isKindOfClass:[NSDictionary class]]) return @"";
     NSString *action   = [rec[@"action"] isKindOfClass:[NSString class]] ? rec[@"action"] : @"INFO";
@@ -89,9 +153,11 @@ static const NSUInteger kTelegramMaxQueueItems  = 600;   // RAM ceiling when off
     double pKm         = [rec[@"pickupKm"] respondsToSelector:@selector(doubleValue)] ? [rec[@"pickupKm"] doubleValue] : 0.0;
     double dKm         = [rec[@"deliveryKm"] respondsToSelector:@selector(doubleValue)] ? [rec[@"deliveryKm"] doubleValue] : 0.0;
     NSString *pName    = [rec[@"pickupName"] isKindOfClass:[NSString class]] ? rec[@"pickupName"] : @"";
-    NSString *pAddr    = [rec[@"pickupAddr"] isKindOfClass:[NSString class]] ? rec[@"pickupAddr"] : @"";
+    NSString *pAddrRaw = [rec[@"pickupAddr"] isKindOfClass:[NSString class]] ? rec[@"pickupAddr"] : @"";
     NSString *dName    = [rec[@"dropoffName"] isKindOfClass:[NSString class]] ? rec[@"dropoffName"] : @"";
-    NSString *dAddr    = [rec[@"dropoffAddr"] isKindOfClass:[NSString class]] ? rec[@"dropoffAddr"] : @"";
+    NSString *dAddrRaw = [rec[@"dropoffAddr"] isKindOfClass:[NSString class]] ? rec[@"dropoffAddr"] : @"";
+    NSString *pAddr    = [self cleanOCRAddressText:pAddrRaw];
+    NSString *dAddr    = [self cleanOCRAddressText:dAddrRaw];
     NSString *notes    = [rec[@"notes"] isKindOfClass:[NSString class]] ? rec[@"notes"] : @"";
     NSString *partner  = [rec[@"partnerId"] isKindOfClass:[NSString class]] ? rec[@"partnerId"] : @"";
     NSString *reason   = [rec[@"reason"] isKindOfClass:[NSString class]] ? rec[@"reason"] : @"";

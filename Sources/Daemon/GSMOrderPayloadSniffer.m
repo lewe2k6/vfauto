@@ -358,9 +358,17 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
     if (!pathArr && [d[@"shuttlePath"] isKindOfClass:[NSArray class]]) {
         pathArr = d[@"shuttlePath"];
     }
+    if (!pathArr && [d[@"shuttle_path_info"] isKindOfClass:[NSArray class]]) {
+        pathArr = d[@"shuttle_path_info"];
+    }
+    if (!pathArr && [d[@"shuttlePathInfo"] isKindOfClass:[NSArray class]]) {
+        pathArr = d[@"shuttlePathInfo"];
+    }
     if (!pathArr && groupDataDict) {
         if ([groupDataDict[@"shuttle_path"] isKindOfClass:[NSArray class]]) pathArr = groupDataDict[@"shuttle_path"];
         else if ([groupDataDict[@"shuttlePath"] isKindOfClass:[NSArray class]]) pathArr = groupDataDict[@"shuttlePath"];
+        else if ([groupDataDict[@"shuttle_path_info"] isKindOfClass:[NSArray class]]) pathArr = groupDataDict[@"shuttle_path_info"];
+        else if ([groupDataDict[@"shuttlePathInfo"] isKindOfClass:[NSArray class]]) pathArr = groupDataDict[@"shuttlePathInfo"];
         else if ([groupDataDict[@"path"] isKindOfClass:[NSArray class]]) pathArr = groupDataDict[@"path"];
     }
     if ((!pathArr || pathArr.count == 0) && firstSubOrder) {
@@ -1007,6 +1015,20 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
     ord.orderStatus         = ordStat;
     ord.pickupStatus        = foundPickupStatus;
 
+    BOOL autoAcc = NO;
+    for (NSDictionary *src in @[d, groupDataDict ?: @{}, firstSubOrder ?: @{}]) {
+        if (![src isKindOfClass:[NSDictionary class]]) continue;
+        for (NSString *ak in @[@"auto_accept", @"autoAccept", @"is_auto_accept"]) {
+            id av = src[ak];
+            if ([av respondsToSelector:@selector(boolValue)] && [av boolValue]) {
+                autoAcc = YES;
+                break;
+            }
+        }
+        if (autoAcc) break;
+    }
+    ord.isAutoAccept = autoAcc;
+
     // 4D. Classify Express 2H (Normal vs Shopee seller/buyer) cleanly after stop names & partnerId are extracted
     if (ord.isExpressDelivery && !ord.isGreenFood) {
         BOOL has1h4h = gsmNormHasExplicit1hOr4h(normType) || gsmNormHasExplicit1hOr4h(normDisp);
@@ -1261,6 +1283,8 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
             @"tripRequestOrderHandled",
             @"rideConnectingOrderID",
             @"handleRideConnectingOrderID",
+            @"kindRideOrderId",
+            @"kind_ride_order_id",
             @"ordersHandled",
             @"cacheOrdersHandled",
             @"alreadyAcceptOrders"
@@ -2116,6 +2140,7 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
         if (ord.totalPayVND <= 0 && prev.totalPayVND > 0) ord.totalPayVND = prev.totalPayVND;
         if (ord.pickupDistanceKm <= 0.01 && prev.pickupDistanceKm > 0.01) ord.pickupDistanceKm = prev.pickupDistanceKm;
         if (ord.serverDistanceKm <= 0.01 && prev.serverDistanceKm > 0.01) ord.serverDistanceKm = prev.serverDistanceKm;
+        if (!ord.isAutoAccept && prev.isAutoAccept) ord.isAutoAccept = YES;
         if (ord.isExpressDelivery && !ord.isGreenFood) {
             if (prev.isExpress2H) ord.isExpress2H = YES;
             if (prev.isShopeeExpress2H) ord.isShopeeExpress2H = YES;

@@ -649,6 +649,13 @@ static void recordStructuredOrderAndSyncTelegram(ScreenAnalysis *ana,
     } else if (ana.priceVerifiedByPayload || sn != nil) {
         srcTag = sn.sniffSourceTag.length > 0 ? sn.sniffSourceTag : @"JSON";
     }
+    if ([srcTag isEqualToString:@"OCR"]) {
+        pAddr = [TelegramLogRelay cleanOCRAddressText:pAddr];
+        dAddr = [TelegramLogRelay cleanOCRAddressText:dAddr];
+    }
+    if (sn && sn.isAutoAccept && svcName.length > 0 && ![svcName containsString:@"TỰ NHẬN"]) {
+        svcName = [NSString stringWithFormat:@"%@ [TỰ NHẬN]", svcName];
+    }
 
     NSDictionary *rec = @{
         @"ts": @(now),

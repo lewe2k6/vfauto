@@ -40,6 +40,7 @@
 
 // Pure deterministic helpers exposed for native verification suite (TEST 26)
 + (NSString *)escapeHTML:(NSString *)raw;
++ (NSString *)cleanOCRAddressText:(NSString *)raw;
 + (NSString *)formatOrderCardHTMLFromRecord:(NSDictionary *)rec;
 + (NSArray<NSString *> *)buildBatchedPreHTMLChunksFromLines:(NSArray<NSString *> *)lines
                                                maxChunkChars:(NSUInteger)maxChars;
