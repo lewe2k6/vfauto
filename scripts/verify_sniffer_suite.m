@@ -30,6 +30,8 @@
         _express2HShopeeNightAutoBlock  = NO;
         _express2HShopeeNightStartMin   = 1200;
         _express2HShopeeNightEndMin     = 480;
+        _mapRelayReturnToDriver         = YES;
+        _autoRelayPhoneToBark           = YES;
         _telegramLogEnabled             = NO;
         _telegramBotToken               = @"";
         _telegramChatId                 = @"";
@@ -464,10 +466,10 @@ int main(int argc, const char *argv[]) {
                     elapsedOfflineMs);
 
         // ---------------------------------------------------------------------
-        // TEST 11: v5.6.7 Regression Guards — Food Pause 'NGHỈ 120s' & Active Trip 'TRONG CUỐC' Pill Rendering
+        // TEST 11: v5.6.8 Regression Guards — Food Pause 'NGHỈ 120s' & Active Trip 'TRONG CUỐC' Pill Rendering
         // ---------------------------------------------------------------------
-        ASSERT_TRUE([kCurrentDaemonVersion isEqualToString:@"5.6.7"],
-                    "kCurrentDaemonVersion must be 5.6.7 (got %s)", [kCurrentDaemonVersion UTF8String]);
+        ASSERT_TRUE([kCurrentDaemonVersion isEqualToString:@"5.6.8"],
+                    "kCurrentDaemonVersion must be 5.6.8 (got %s)", [kCurrentDaemonVersion UTF8String]);
         CGImageRef imgPause = [StealthStatusPillHUD createPillBitmapWithText:@"NGHỈ 120s"
                                                                    isCompact:YES
                                                                        bgRed:0.15 bgGreen:0.10 bgBlue:0.03 bgAlpha:0.91
@@ -2092,6 +2094,63 @@ int main(int argc, const char *argv[]) {
                     [ord321.pickupShortAddress isEqualToString:@"279 Tran Cung"] &&
                     [ord321.dropoffShortAddress isEqualToString:@"36 Le Duc Tho"],
                     "27G: GSM 3.21.1 auto_accept=true & shuttle_path_info must parse cleanly");
+
+        // =====================================================================
+        // TEST 28: v5.6.8 Customer Phone Telemetry & VN Normalization + Standalone Pass 1D WAL Extraction
+        // =====================================================================
+        BOOL maskFlag = NO;
+        ASSERT_TRUE([[GSMOrderPayloadSniffer normalizeVNPhoneNumber:@"+84 912-345-678" outIsMasked:&maskFlag] isEqualToString:@"0912345678"] && !maskFlag,
+                    "28A-1: +84 912-345-678 must normalize to 0912345678");
+        ASSERT_TRUE([[GSMOrderPayloadSniffer normalizeVNPhoneNumber:@"84345678901" outIsMasked:&maskFlag] isEqualToString:@"0345678901"] && !maskFlag,
+                    "28A-2: 84345678901 must normalize to 0345678901");
+        ASSERT_TRUE([[GSMOrderPayloadSniffer normalizeVNPhoneNumber:@"(024) 3812-3456" outIsMasked:&maskFlag] isEqualToString:@"02438123456"] && !maskFlag,
+                    "28A-3: (024) 3812-3456 must normalize to 02438123456");
+        ASSERT_TRUE([[GSMOrderPayloadSniffer normalizeVNPhoneNumber:@"091***678" outIsMasked:&maskFlag] isEqualToString:@""] && maskFlag,
+                    "28A-4: Masked phone 091***678 must flag outIsMasked=YES and return empty string");
+        ASSERT_TRUE([[GSMOrderPayloadSniffer normalizeVNPhoneNumber:@"1767000000000" outIsMasked:&maskFlag] isEqualToString:@""] && !maskFlag,
+                    "28A-5: Epoch millisecond timestamp must NOT be mistaken for a phone number");
+
+        NSDictionary *bikePhoneDict = @{
+            @"id": @"01KZZZZZZZAAABBBCCCDDD28B1",
+            @"status": @"IN_PROCESS",
+            @"service": @{ @"service_type": @"BIKE", @"display_name": @"Green Bike" },
+            @"fee": @{ @"total_fee": @42000, @"total_pay": @42000 },
+            @"driver": @{ @"name": @"Tai Xe Tris", @"phone_number": @"+84900111222" },
+            @"customer": @{ @"name": @"Anh Minh", @"customer_phone_number": @"+84987654321" },
+            @"path": @[
+                @{ @"type": @"PICK UP", @"name": @"279 Tran Cung", @"status": @"PICKING_UP" },
+                @{ @"type": @"DROP OFF", @"name": @"36 Le Duc Tho", @"phone": @"091***999" }
+            ]
+        };
+        GSMSniffedOrder *phoneOrd = [GSMOrderPayloadSniffer parseOrderFromJSONDictionary:bikePhoneDict sourceTag:@"FSCache"];
+        ASSERT_TRUE(phoneOrd != nil && phoneOrd.phoneProbeEvent != nil &&
+                    [phoneOrd.phoneProbeEvent.primaryNormalizedPhone isEqualToString:@"0987654321"] &&
+                    phoneOrd.phoneProbeEvent.phoneKeyNames.count >= 3,
+                    "28B: Customer phone (0987654321) must beat driver phone and masked dropoff phone");
+
+        // 28C: Standalone dial code + 9-digit sibling phoneNumber + standalone Pass 1D WAL extraction without fee/service keys
+        GSMOrderPayloadSniffer *phoneSniff = [[GSMOrderPayloadSniffer alloc] init];
+        NSMutableArray<GSMPhoneProbeEvent *> *capturedPhones = [NSMutableArray array];
+        [phoneSniff setPhoneProbeHandler:^(GSMPhoneProbeEvent *event) {
+            if (event) [capturedPhones addObject:event];
+        }];
+        NSString *wal28Path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"test_phone_pass1d_v568.wal"];
+        NSString *wal28Body = @"BINARY_HDR\x00\x01{\"code\":0,\"data\":{\"order_id\":\"01KZZZZZZZAAABBBCCCDDD28C1\",\"status\":\"PICKING_UP\",\"customer_name\":\"Chi Lan\",\"phone_number_code\":\"+84\",\"customerPhoneNumber\":\"911223344\"}}TAIL_PAD";
+        [wal28Body writeToFile:wal28Path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        NSMutableArray<GSMSniffedOrder *> *unusedCands = [NSMutableArray array];
+        [phoneSniff scanFileTailAtPath:wal28Path
+                             maxAgeSec:60.0
+                              nowEpoch:[[NSDate date] timeIntervalSince1970]
+                           targetULIDs:@[]
+                             sourceTag:@"FSCache"
+                        intoCandidates:unusedCands];
+        [phoneSniff flushPendingPhoneProbes];
+        [[NSFileManager defaultManager] removeItemAtPath:wal28Path error:nil];
+        ASSERT_TRUE(capturedPhones.count == 1 &&
+                    [capturedPhones.firstObject.primaryNormalizedPhone isEqualToString:@"0911223344"] &&
+                    [capturedPhones.firstObject.orderId isEqualToString:@"01KZZZZZZZAAABBBCCCDDD28C1"] &&
+                    [capturedPhones.firstObject.customerName isEqualToString:@"Chi Lan"],
+                    "28C: Pass 1D must extract standalone phone JSON + sibling +84 9-digit normalization cleanly");
 
         printf("==> Verification Suite Complete: %d passed, %d failed.\n", gPasses, gFailures);
         return (gFailures == 0) ? 0 : 1;

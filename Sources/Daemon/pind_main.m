@@ -1720,6 +1720,103 @@ static int runWorkerMain(void) {
             notify_post(kNotifyStatsUpdated);
         }];
 
+        // Passive Customer Phone / Contact Telemetry Probe -> Telegram Full Log + instant Bark tel:// relay
+        NSLock *phoneBarkLock = [[NSLock alloc] init];
+        NSMutableSet<NSString *> *sentBarkPhoneSet = [NSMutableSet setWithCapacity:32];
+        NSMutableArray<NSString *> *sentBarkPhoneLRU = [NSMutableArray arrayWithCapacity:32];
+        __block NSString *latestAcceptedOrderIdForPhone = @"";
+
+        [[GSMOrderPayloadSniffer sharedSniffer] setPhoneProbeHandler:^(GSMPhoneProbeEvent *ev) {
+            if (!ev) return;
+            NSString *shortId = (ev.orderId.length >= 6)
+                ? [NSString stringWithFormat:@"..%@", [ev.orderId substringFromIndex:(ev.orderId.length - 6)]]
+                : @"-";
+            NSString *stStr = [NSString stringWithFormat:@"%@/%@",
+                               ev.orderStatus.length > 0 ? ev.orderStatus : @"?",
+                               ev.pickupStatus.length > 0 ? ev.pickupStatus : @"?"];
+            NSString *svcStr = ev.serviceDisplayName.length > 0 ? ev.serviceDisplayName : @"Xanh SM";
+            NSString *phonePart = (ev.primaryNormalizedPhone.length > 0)
+                ? [NSString stringWithFormat:@"GỌI=%@", ev.primaryNormalizedPhone]
+                : @"SĐT=(KHÔNG CÓ)";
+            NSMutableArray<NSString *> *previewFindings = [NSMutableArray arrayWithCapacity:4];
+            for (NSString *item in ev.phoneFindings) {
+                if (previewFindings.count >= 4) break;
+                [previewFindings addObject:item];
+            }
+            NSString *keysSummary = (previewFindings.count > 0)
+                ? [previewFindings componentsJoinedByString:@", "]
+                : @"(chưa thấy key phone)";
+
+            appendDaemonLog(@"[PHONE-DIAG] %@ (%@) | id=%@ | st=%@ | %@ | keys=[%@]",
+                            svcStr,
+                            ev.sniffSourceTag ?: @"WAL",
+                            shortId,
+                            stStr,
+                            phonePart,
+                            keysSummary);
+            notify_post(kNotifyStatsUpdated);
+
+            if (ev.primaryNormalizedPhone.length < 8) return;
+
+            NSString *uStatus = [ev.orderStatus ?: @"" uppercaseString];
+            BOOL isTerminal = ([uStatus containsString:@"CANCEL"] ||
+                               [uStatus containsString:@"EXPIR"] ||
+                               [uStatus containsString:@"COMPLET"] ||
+                               [uStatus containsString:@"FINISH"] ||
+                               [uStatus containsString:@"REJECT"]);
+            if (isTerminal) return;
+
+            [phoneBarkLock lock];
+            BOOL matchesAcceptedId = (ev.orderId.length == 26 && [latestAcceptedOrderIdForPhone isEqualToString:ev.orderId]);
+            [phoneBarkLock unlock];
+
+            BOOL isActivePostAcceptStatus = ([uStatus isEqualToString:@"IN_PROCESS"] ||
+                                             [uStatus isEqualToString:@"IN_PROGRESS"] ||
+                                             [uStatus isEqualToString:@"ACCEPTED"] ||
+                                             [uStatus isEqualToString:@"PICKING_UP"] ||
+                                             [uStatus isEqualToString:@"PICKED_UP"] ||
+                                             [uStatus isEqualToString:@"ARRIVING"] ||
+                                             [uStatus isEqualToString:@"ARRIVED"] ||
+                                             [uStatus isEqualToString:@"STARTED"] ||
+                                             [uStatus isEqualToString:@"ON_THE_WAY"] ||
+                                             [uStatus isEqualToString:@"DELIVERING"] ||
+                                             [uStatus isEqualToString:@"CONFIRMED"]);
+            BOOL isStandaloneCallPayload = (ev.orderId.length == 0);
+            if (!(isActivePostAcceptStatus || matchesAcceptedId || isStandaloneCallPayload)) {
+                return;
+            }
+
+            FilterConfig *latestCfg = [FilterConfig loadFromDisk];
+            if (!latestCfg.autoRelayPhoneToBark || sanitizeBarkKeyOrURL(latestCfg.mapRelayBarkKey).length < 6) {
+                return;
+            }
+
+            NSString *dedupeKey = [NSString stringWithFormat:@"%@|%@", ev.orderId ?: @"", ev.primaryNormalizedPhone];
+            BOOL shouldSend = NO;
+            [phoneBarkLock lock];
+            if (![sentBarkPhoneSet containsObject:dedupeKey]) {
+                shouldSend = YES;
+                if (sentBarkPhoneLRU.count >= 64) {
+                    NSString *oldest = sentBarkPhoneLRU.firstObject;
+                    if (oldest) {
+                        [sentBarkPhoneSet removeObject:oldest];
+                        [sentBarkPhoneLRU removeObjectAtIndex:0];
+                    }
+                }
+                [sentBarkPhoneSet addObject:dedupeKey];
+                [sentBarkPhoneLRU addObject:dedupeKey];
+            }
+            [phoneBarkLock unlock];
+
+            if (shouldSend) {
+                dispatchPhoneCallBarkRelayAsync(ev.primaryNormalizedPhone,
+                                                ev.customerName,
+                                                svcStr,
+                                                ev.orderId,
+                                                latestCfg);
+            }
+        }];
+
         // Start 2-Phase Kernel kqueue VNODE Sniffer (0% Idle CPU, <0.2ms wakeup on vn.gsm.md.plist & Cache.db-wal):
         [[GSMOrderPayloadSniffer sharedSniffer] startRealtimeKernelMonitorWithConfigProvider:^FilterConfig *{
             return config;
@@ -2559,6 +2656,11 @@ static int runWorkerMain(void) {
                                     lastHandledWasAccept        = isAccept;
                                 }
                                 if (ana.sniffedOrderId.length > 0) {
+                                    if (isAccept) {
+                                        [phoneBarkLock lock];
+                                        latestAcceptedOrderIdForPhone = [ana.sniffedOrderId copy];
+                                        [phoneBarkLock unlock];
+                                    }
                                     if (confirmedGone) {
                                         [[GSMOrderPayloadSniffer sharedSniffer] markOrderHandled:ana.sniffedOrderId];
                                         if (pendingHandledSniffedOrderId.length > 0) {

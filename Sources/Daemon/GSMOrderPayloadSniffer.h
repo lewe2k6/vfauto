@@ -4,6 +4,8 @@
 #import <Foundation/Foundation.h>
 #import "SharedConfig.h"
 
+@class GSMPhoneProbeEvent;
+
 @interface GSMSniffedOrder : NSObject
 
 @property (nonatomic, copy)   NSString *orderId;             // 26-char ULID (e.g. "01HJN66X4T48BY3M7NA34XZZJW")
@@ -57,6 +59,21 @@
 @property (nonatomic, assign) double orderTimestampEpoch;    // Decoded from dispatch_time or ULID 48-bit ms timestamp
 @property (nonatomic, assign) double sniffedAtEpoch;         // Local wall-clock time when first sniffed
 @property (nonatomic, copy)   NSString *sniffSourceTag;      // "CacheWAL", "CacheDB", "FSCache", "RAMHeap"
+@property (nonatomic, strong) GSMPhoneProbeEvent *phoneProbeEvent;
+
+@end
+
+@interface GSMPhoneProbeEvent : NSObject
+
+@property (nonatomic, copy)   NSString *orderId;               // 26-char ULID if present in JSON, else @""
+@property (nonatomic, copy)   NSString *serviceDisplayName;    // e.g. "Green Bike", "Express", "StandaloneJSON"
+@property (nonatomic, copy)   NSString *orderStatus;           // e.g. "CREATED", "ASSIGNED", "IN_PROCESS", "ARRIVED", "?"
+@property (nonatomic, copy)   NSString *pickupStatus;          // PICK UP stop status if present
+@property (nonatomic, copy)   NSString *customerName;          // Customer / passenger / pickup/dropoff contact label
+@property (nonatomic, copy)   NSString *primaryNormalizedPhone;// Callable VN local phone ("09..."), @"" if driver-only/masked/absent
+@property (nonatomic, copy)   NSArray<NSString *> *phoneFindings; // Formatted "keyPath=val" entries (customer, driver, masked, empty)
+@property (nonatomic, copy)   NSArray<NSString *> *phoneKeyNames; // Unique phone-related key names found in JSON
+@property (nonatomic, copy)   NSString *sniffSourceTag;        // "FSCache", "CacheWAL", "CacheDB", "RAMHeap"
 
 @end
 
@@ -107,7 +124,15 @@
 - (void)setDriverStatsProbeHandler:(void (^)(double acceptanceRatePct, NSString *rankRaw, NSString *sourceTag))handler;
 - (void)flushPendingDriverStatsProbes;
 
-// Exposed for unit/self-test verification of JSON parsing, raw buffer extraction, delta WAL reading & ULID decoding
+// Optional passive customer phone / contact telemetry probe — inspects FSCache & Cache.db-wal (both order JSONs
+// and standalone call/contact JSONs) for customer/sender/receiver phone keys & callable numbers.
+- (void)setPhoneProbeHandler:(void (^)(GSMPhoneProbeEvent *event))handler;
+- (void)flushPendingPhoneProbes;
+
+// Exposed for unit/self-test verification of JSON parsing, phone normalization, raw buffer extraction & ULID decoding
++ (NSString *)normalizeVNPhoneNumber:(NSString *)rawValue outIsMasked:(BOOL *)outIsMasked;
++ (GSMPhoneProbeEvent *)extractPhoneProbeFromJSONDictionary:(NSDictionary *)rootDict
+                                                  sourceTag:(NSString *)sourceTag;
 + (BOOL)textIndicatesShopeeSellerOrBuyer:(NSString *)rawText;
 + (BOOL)partnerIdIndicatesShopee:(NSString *)partnerId;
 + (double)decodeULIDTimestampEpoch:(NSString *)ulid;

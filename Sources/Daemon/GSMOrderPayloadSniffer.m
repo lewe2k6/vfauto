@@ -44,6 +44,9 @@ typedef kern_return_t (*mach_vm_read_overwrite_f)(
 @implementation GSMSniffedOrder
 @end
 
+@implementation GSMPhoneProbeEvent
+@end
+
 static BOOL gsmNormHasExplicit1hOr4h(NSString *normStr) {
     if (!normStr || normStr.length == 0) return NO;
     static NSRegularExpression *re14h = nil;
@@ -181,6 +184,12 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
     void (^_driverStatsProbeHandler)(double acceptanceRatePct, NSString *rankRaw, NSString *sourceTag);
     NSString *_lastDriverStatsSig;
     NSMutableArray<NSDictionary *> *_pendingDriverStatsProbes;
+
+    // Passive customer phone / contact telemetry probe
+    void (^_phoneProbeHandler)(GSMPhoneProbeEvent *event);
+    NSMutableSet<NSString *> *_seenPhoneProbeKeys;
+    NSMutableArray<NSString *> *_seenPhoneProbeLRU;
+    NSMutableArray<GSMPhoneProbeEvent *> *_pendingPhoneProbes;
 }
 
 + (instancetype)sharedSniffer {
@@ -216,6 +225,9 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
         _pendingPartnerProbes = [NSMutableArray arrayWithCapacity:8];
         _lastDriverStatsSig   = nil;
         _pendingDriverStatsProbes = [NSMutableArray arrayWithCapacity:4];
+        _seenPhoneProbeKeys   = [NSMutableSet setWithCapacity:128];
+        _seenPhoneProbeLRU    = [NSMutableArray arrayWithCapacity:128];
+        _pendingPhoneProbes   = [NSMutableArray arrayWithCapacity:16];
     }
     return self;
 }
@@ -1065,6 +1077,22 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
     }
     ord.orderTimestampEpoch = (ts > 0.0) ? ts : ord.sniffedAtEpoch;
 
+    GSMPhoneProbeEvent *pEv = [GSMOrderPayloadSniffer extractPhoneProbeFromJSONDictionary:rootDict sourceTag:sourceTag];
+    if (!pEv) pEv = [[GSMPhoneProbeEvent alloc] init];
+    pEv.orderId            = ord.orderId.length > 0 ? ord.orderId : (pEv.orderId ?: @"");
+    pEv.serviceDisplayName = ord.serviceDisplayName.length > 0
+        ? ord.serviceDisplayName
+        : (ord.serviceTypeRaw.length > 0 ? ord.serviceTypeRaw : (pEv.serviceDisplayName ?: @"Xanh SM"));
+    pEv.orderStatus        = ord.orderStatus.length > 0 ? ord.orderStatus : (pEv.orderStatus ?: @"?");
+    pEv.pickupStatus       = ord.pickupStatus.length > 0 ? ord.pickupStatus : (pEv.pickupStatus ?: @"?");
+    if (pEv.customerName.length == 0) {
+        pEv.customerName = (ord.dropoffName.length > 0 && !ord.isGreenFood && !ord.isExpressDelivery)
+            ? ord.dropoffName
+            : (ord.pickupName.length > 0 ? ord.pickupName : (ord.dropoffName ?: @""));
+    }
+    pEv.sniffSourceTag = sourceTag ?: @"WAL";
+    ord.phoneProbeEvent = pEv;
+
     return ord;
 }
 
@@ -1417,6 +1445,448 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
     }
 }
 
+#pragma mark - Customer Phone Telemetry & VN Normalization
+
++ (NSString *)normalizeVNPhoneNumber:(NSString *)rawValue outIsMasked:(BOOL *)outIsMasked {
+    if (outIsMasked) *outIsMasked = NO;
+    if (![rawValue isKindOfClass:[NSString class]]) return @"";
+    NSString *trimmed = [rawValue stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (trimmed.length < 7 || trimmed.length > 36) return @"";
+
+    NSString *lower = [trimmed lowercaseString];
+    if ([lower containsString:@"http"] || [lower containsString:@"@"] || [trimmed containsString:@","]) {
+        return @"";
+    }
+    // Distinguish float coordinates (e.g. "21.028500") from dot-separated phones ("0912.345.678")
+    if ([trimmed containsString:@"."] &&
+        [trimmed rangeOfCharacterFromSet:[NSCharacterSet letterCharacterSet]].location == NSNotFound) {
+        NSArray<NSString *> *dotParts = [trimmed componentsSeparatedByString:@"."];
+        if (dotParts.count == 2) return @"";
+    }
+
+    NSUInteger digitCount = 0;
+    BOOL hasMaskChar = NO;
+    for (NSUInteger i = 0; i < trimmed.length; i++) {
+        unichar ch = [trimmed characterAtIndex:i];
+        if (ch >= '0' && ch <= '9') {
+            digitCount++;
+        } else if (ch == '*' || ch == 'x' || ch == 'X' || ch == '#') {
+            hasMaskChar = YES;
+        } else if (ch == '+' || ch == ' ' || ch == '-' || ch == '.' || ch == '(' || ch == ')') {
+            // Allowed phone punctuation
+        } else {
+            return @"";
+        }
+    }
+
+    if (hasMaskChar && digitCount >= 3) {
+        if (outIsMasked) *outIsMasked = YES;
+        return @"";
+    }
+    if (hasMaskChar || digitCount < 8 || digitCount > 15) return @"";
+
+    BOOL hasPlus = [trimmed hasPrefix:@"+"] || [trimmed hasPrefix:@"(+"];
+    NSMutableString *digits = [NSMutableString stringWithCapacity:16];
+    for (NSUInteger i = 0; i < trimmed.length; i++) {
+        unichar ch = [trimmed characterAtIndex:i];
+        if (ch >= '0' && ch <= '9') {
+            [digits appendFormat:@"%C", ch];
+        }
+    }
+
+    if ([digits hasPrefix:@"84"] && (digits.length == 11 || digits.length == 12)) {
+        unichar third = [digits characterAtIndex:2];
+        if (third == '0' && digits.length >= 11) {
+            digits = [[digits substringFromIndex:2] mutableCopy];
+        } else if (third >= '2' && third <= '9') {
+            digits = [[@"0" stringByAppendingString:[digits substringFromIndex:2]] mutableCopy];
+        }
+    }
+
+    if (!hasPlus && digits.length >= 10 && digits.length <= 11 && [digits hasPrefix:@"0"]) {
+        unichar second = [digits characterAtIndex:1];
+        if (second >= '2' && second <= '9') {
+            return [digits copy];
+        }
+    }
+    if (digits.length >= 8 && digits.length <= 11 && ([digits hasPrefix:@"1900"] || [digits hasPrefix:@"1800"])) {
+        return [digits copy];
+    }
+    if (hasPlus) {
+        if ([digits hasPrefix:@"84"] && (digits.length == 11 || digits.length == 12)) {
+            unichar third = [digits characterAtIndex:2];
+            if (third >= '2' && third <= '9') {
+                return [@"0" stringByAppendingString:[digits substringFromIndex:2]];
+            }
+        }
+        if (digits.length >= 9 && digits.length <= 14 && ![digits hasPrefix:@"0"]) {
+            return [@"+" stringByAppendingString:digits];
+        }
+    }
+    return @"";
+}
+
++ (BOOL)isPhoneCandidateKeyName:(NSString *)keyName {
+    if (![keyName isKindOfClass:[NSString class]] || keyName.length == 0) return NO;
+    NSString *k = [keyName lowercaseString];
+    if ([k hasPrefix:@"is_"] || [k hasPrefix:@"has_"] || [k hasPrefix:@"can_"] || [k hasPrefix:@"show_"]) {
+        return NO;
+    }
+    if ([k isEqualToString:@"phone_verified"] || [k isEqualToString:@"phoneverified"]) return NO;
+    if ([k containsString:@"phone"] ||
+        [k containsString:@"mobile"] ||
+        [k containsString:@"hotline"] ||
+        [k containsString:@"caller"]) {
+        return YES;
+    }
+    if ([k isEqualToString:@"tel"] || [k hasSuffix:@"_tel"] || [k hasPrefix:@"tel_"]) {
+        return YES;
+    }
+    return NO;
+}
+
+@interface GSMPhoneWalkState : NSObject
+@property (nonatomic, strong) NSMutableArray<NSString *> *findings;
+@property (nonatomic, strong) NSMutableArray<NSString *> *keyNames;
+@property (nonatomic, strong) NSMutableSet<NSString *>   *seenKeys;
+@property (nonatomic, copy)   NSString *bestPhone;
+@property (nonatomic, assign) NSInteger bestPriority;
+@property (nonatomic, copy)   NSString *bestOrderId;
+@property (nonatomic, copy)   NSString *bestStatus;
+@property (nonatomic, copy)   NSString *bestPickupStatus;
+@property (nonatomic, copy)   NSString *bestService;
+@property (nonatomic, copy)   NSString *bestCustomerName;
+@property (nonatomic, assign) NSInteger visitedNodes;
+@property (nonatomic, assign) Class boolClass;
+@end
+
+@implementation GSMPhoneWalkState
+@end
+
+static void gsmWalkPhoneJSONNode(id node,
+                                 NSString *pathPrefix,
+                                 int depth,
+                                 GSMPhoneWalkState *st) {
+    if (!node || depth > 6 || st.visitedNodes >= 320) return;
+    st.visitedNodes++;
+
+    if ([node isKindOfClass:[NSArray class]]) {
+        NSArray *arr = (NSArray *)node;
+        NSUInteger limit = MIN(arr.count, (NSUInteger)12);
+        for (NSUInteger idx = 0; idx < limit; idx++) {
+            NSString *subPath = pathPrefix.length > 0
+                ? [NSString stringWithFormat:@"%@[%lu]", pathPrefix, (unsigned long)idx]
+                : [NSString stringWithFormat:@"[%lu]", (unsigned long)idx];
+            gsmWalkPhoneJSONNode(arr[idx], subPath, depth + 1, st);
+        }
+        return;
+    }
+
+    if (![node isKindOfClass:[NSDictionary class]]) return;
+    NSDictionary *dict = (NSDictionary *)node;
+
+    if (depth <= 2) {
+        for (NSString *ik in @[@"id", @"order_id", @"orderId", @"group_id", @"groupId", @"trip_id", @"tripId"]) {
+            if (st.bestOrderId.length == 0 && isValidGSMOrderULIDString(dict[ik])) {
+                st.bestOrderId = dict[ik];
+            }
+        }
+        for (NSString *sk in @[@"status", @"group_status", @"groupStatus", @"trip_status", @"tripStatus"]) {
+            if (st.bestStatus.length == 0 && [dict[sk] isKindOfClass:[NSString class]] && [dict[sk] length] > 0) {
+                st.bestStatus = dict[sk];
+            }
+        }
+        if (st.bestService.length == 0 && [dict[@"display_name"] isKindOfClass:[NSString class]] && [dict[@"display_name"] length] > 0) {
+            st.bestService = dict[@"display_name"];
+        }
+        if (st.bestService.length == 0 && [dict[@"service_type"] isKindOfClass:[NSString class]] && [dict[@"service_type"] length] > 0) {
+            st.bestService = dict[@"service_type"];
+        }
+        for (NSString *nk in @[@"customer_name", @"customerName", @"passenger_name", @"passengerName", @"receiver_name", @"receiverName"]) {
+            if (st.bestCustomerName.length == 0 && [dict[nk] isKindOfClass:[NSString class]] && [dict[nk] length] > 0) {
+                st.bestCustomerName = dict[nk];
+            }
+        }
+    }
+    if (st.bestPickupStatus.length == 0 &&
+        [dict[@"type"] isKindOfClass:[NSString class]] &&
+        [[dict[@"type"] uppercaseString] containsString:@"PICK"] &&
+        [dict[@"status"] isKindOfClass:[NSString class]] &&
+        [dict[@"status"] length] > 0) {
+        st.bestPickupStatus = dict[@"status"];
+    }
+
+    NSString *siblingDialCode = nil;
+    for (NSString *ck in @[@"phone_number_code", @"phoneNumberCode", @"phone_code", @"phoneCode", @"country_code", @"countryCode"]) {
+        if ([dict[ck] isKindOfClass:[NSString class]] && [dict[ck] length] > 0) {
+            siblingDialCode = dict[ck];
+            break;
+        }
+    }
+
+    for (id rawKey in dict) {
+        if (![rawKey isKindOfClass:[NSString class]]) continue;
+        NSString *k = (NSString *)rawKey;
+        id val = dict[k];
+        NSString *fullPath = pathPrefix.length > 0 ? [NSString stringWithFormat:@"%@.%@", pathPrefix, k] : k;
+
+        if ([GSMOrderPayloadSniffer isPhoneCandidateKeyName:k]) {
+            if (st.boolClass && [val isKindOfClass:st.boolClass]) {
+                continue;
+            }
+            if (![st.seenKeys containsObject:k] && st.keyNames.count < 12) {
+                [st.seenKeys addObject:k];
+                [st.keyNames addObject:k];
+            }
+
+            if (!val || [val isKindOfClass:[NSNull class]]) {
+                if (st.findings.count < 8) {
+                    [st.findings addObject:[NSString stringWithFormat:@"%@=(NULL)", fullPath]];
+                }
+                continue;
+            }
+
+            if ([val isKindOfClass:[NSDictionary class]] || [val isKindOfClass:[NSArray class]]) {
+                gsmWalkPhoneJSONNode(val, fullPath, depth + 1, st);
+                continue;
+            }
+
+            NSString *rawStr = nil;
+            if ([val isKindOfClass:[NSString class]]) {
+                rawStr = [(NSString *)val stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            } else if ([val isKindOfClass:[NSNumber class]]) {
+                long long numV = [val longLongValue];
+                if (numV >= 100000000LL) {
+                    rawStr = [NSString stringWithFormat:@"%lld", numV];
+                } else {
+                    rawStr = [val stringValue];
+                }
+            }
+
+            if (!rawStr || rawStr.length == 0) {
+                if (st.findings.count < 8) {
+                    [st.findings addObject:[NSString stringWithFormat:@"%@=(RỖNG)", fullPath]];
+                }
+                continue;
+            }
+
+            NSString *lk = [k lowercaseString];
+            BOOL isCodeOnlyKey = ([lk containsString:@"code"] && ([rawStr isEqualToString:@"+84"] || [rawStr isEqualToString:@"84"] || rawStr.length <= 5));
+
+            NSString *candidateRaw = rawStr;
+            if (!isCodeOnlyKey && rawStr.length == 9) {
+                unichar firstDigit = [rawStr characterAtIndex:0];
+                BOOL allDigits = ([rawStr rangeOfCharacterFromSet:[[NSCharacterSet decimalDigitCharacterSet] invertedSet]].location == NSNotFound);
+                if (allDigits && (firstDigit == '3' || firstDigit == '5' || firstDigit == '7' || firstDigit == '8' || firstDigit == '9')) {
+                    if (!siblingDialCode || [siblingDialCode containsString:@"84"]) {
+                        candidateRaw = [@"0" stringByAppendingString:rawStr];
+                    }
+                }
+            }
+
+            BOOL isMasked = NO;
+            NSString *normPhone = isCodeOnlyKey ? @"" : [GSMOrderPayloadSniffer normalizeVNPhoneNumber:candidateRaw outIsMasked:&isMasked];
+            NSString *normPath = [fullPath lowercaseString];
+            BOOL isCustomerContext = ([normPath containsString:@"customer"] ||
+                                      [normPath containsString:@"passenger"] ||
+                                      [normPath containsString:@"receiver"] ||
+                                      [normPath containsString:@"recipient"] ||
+                                      [normPath containsString:@"sender"] ||
+                                      [normPath containsString:@"client"] ||
+                                      [normPath containsString:@"user"]);
+            BOOL isDriverContext = (!isCustomerContext &&
+                                    ([normPath containsString:@"driver"] ||
+                                     [normPath containsString:@"biker"] ||
+                                     [normPath containsString:@"shipper"] ||
+                                     [normPath containsString:@"courier"]));
+
+            if (normPhone.length > 0) {
+                NSString *tagPrefix = isDriverContext ? @"[DRV]" : @"";
+                if (st.findings.count < 8) {
+                    [st.findings addObject:[NSString stringWithFormat:@"%@%@=%@", tagPrefix, fullPath, normPhone]];
+                }
+                if (!isDriverContext) {
+                    NSInteger prio = 50;
+                    if ([normPath containsString:@"customer"] || [normPath containsString:@"passenger"] || [normPath containsString:@"client"]) {
+                        prio = 100;
+                    } else if ([normPath containsString:@"receiver"] || [normPath containsString:@"recipient"] || [normPath containsString:@"dropoff"]) {
+                        prio = 85;
+                    } else if ([normPath containsString:@"sender"] || [normPath containsString:@"pickup"] || [normPath containsString:@"merchant"]) {
+                        prio = 75;
+                    } else if ([normPath containsString:@"user"]) {
+                        prio = 65;
+                    }
+                    if (prio > st.bestPriority) {
+                        st.bestPriority = prio;
+                        st.bestPhone = normPhone;
+                    }
+                }
+            } else if (isMasked) {
+                if (st.findings.count < 8) {
+                    [st.findings addObject:[NSString stringWithFormat:@"%@[CHE]=%@", fullPath, rawStr]];
+                }
+            } else {
+                if (st.findings.count < 8) {
+                    NSString *clip = (rawStr.length > 24) ? [[rawStr substringToIndex:24] stringByAppendingString:@"..."] : rawStr;
+                    [st.findings addObject:[NSString stringWithFormat:@"%@=%@", fullPath, clip]];
+                }
+            }
+        } else if ([val isKindOfClass:[NSDictionary class]] || [val isKindOfClass:[NSArray class]]) {
+            gsmWalkPhoneJSONNode(val, fullPath, depth + 1, st);
+        }
+    }
+}
+
++ (GSMPhoneProbeEvent *)extractPhoneProbeFromJSONDictionary:(NSDictionary *)rootDict
+                                                  sourceTag:(NSString *)sourceTag {
+    if (![rootDict isKindOfClass:[NSDictionary class]]) return nil;
+
+    GSMPhoneWalkState *st = [[GSMPhoneWalkState alloc] init];
+    st.findings = [NSMutableArray arrayWithCapacity:6];
+    st.keyNames = [NSMutableArray arrayWithCapacity:8];
+    st.seenKeys = [NSMutableSet setWithCapacity:8];
+    st.bestPhone = @"";
+    st.bestPriority = -1000;
+    st.bestOrderId = @"";
+    st.bestStatus = @"";
+    st.bestPickupStatus = @"";
+    st.bestService = @"";
+    st.bestCustomerName = @"";
+    st.visitedNodes = 0;
+    st.boolClass = NSClassFromString(@"__NSCFBoolean");
+
+    gsmWalkPhoneJSONNode(rootDict, @"", 0, st);
+
+    GSMPhoneProbeEvent *ev = [[GSMPhoneProbeEvent alloc] init];
+    ev.orderId = st.bestOrderId ?: @"";
+    ev.orderStatus = st.bestStatus.length > 0 ? st.bestStatus : @"?";
+    ev.pickupStatus = st.bestPickupStatus.length > 0 ? st.bestPickupStatus : @"?";
+    ev.serviceDisplayName = st.bestService.length > 0 ? st.bestService : @"StandaloneJSON";
+    ev.customerName = st.bestCustomerName ?: @"";
+    ev.primaryNormalizedPhone = st.bestPhone ?: @"";
+    ev.phoneFindings = [st.findings copy];
+    ev.phoneKeyNames = [st.keyNames copy];
+    ev.sniffSourceTag = sourceTag ?: @"WAL";
+    return ev;
+}
+
+- (void)setPhoneProbeHandler:(void (^)(GSMPhoneProbeEvent *event))handler {
+    [_lock lock];
+    _phoneProbeHandler = [handler copy];
+    [_lock unlock];
+}
+
+- (void)queuePhoneProbeLockedIfNeeded:(GSMPhoneProbeEvent *)ev {
+    if (!ev || !_phoneProbeHandler) return;
+    if (ev.orderId.length == 0 && ev.phoneKeyNames.count == 0 && ev.primaryNormalizedPhone.length == 0) {
+        return;
+    }
+    NSString *findingsSig = (ev.phoneFindings.count > 0) ? [ev.phoneFindings componentsJoinedByString:@","] : @"";
+    NSString *probeKey = [NSString stringWithFormat:@"%@|%@|%@|%@|%@",
+                          ev.orderId ?: @"",
+                          ev.orderStatus ?: @"",
+                          ev.pickupStatus ?: @"",
+                          ev.primaryNormalizedPhone ?: @"",
+                          findingsSig];
+    if ([_seenPhoneProbeKeys containsObject:probeKey]) {
+        return;
+    }
+    if (_seenPhoneProbeLRU.count >= 128) {
+        NSString *oldest = _seenPhoneProbeLRU.firstObject;
+        if (oldest) {
+            [_seenPhoneProbeKeys removeObject:oldest];
+            [_seenPhoneProbeLRU removeObjectAtIndex:0];
+        }
+    }
+    [_seenPhoneProbeKeys addObject:probeKey];
+    [_seenPhoneProbeLRU addObject:probeKey];
+    if (_pendingPhoneProbes.count < 24) {
+        [_pendingPhoneProbes addObject:ev];
+    }
+}
+
+- (void)flushPendingPhoneProbes {
+    NSArray<GSMPhoneProbeEvent *> *batch = nil;
+    void (^handler)(GSMPhoneProbeEvent *) = nil;
+    [_lock lock];
+    if (_pendingPhoneProbes.count > 0 && _phoneProbeHandler) {
+        batch = [_pendingPhoneProbes copy];
+        [_pendingPhoneProbes removeAllObjects];
+        handler = _phoneProbeHandler;
+    } else if (_pendingPhoneProbes.count > 0) {
+        [_pendingPhoneProbes removeAllObjects];
+    }
+    [_lock unlock];
+
+    if (handler && batch.count > 0) {
+        for (GSMPhoneProbeEvent *ev in batch) {
+            handler(ev);
+        }
+    }
+}
+
+- (void)scanStandalonePhoneAroundOffsetLocked:(size_t)hitOffset
+                                     inBuffer:(const uint8_t *)buf
+                                       length:(size_t)bufLen
+                                    sourceTag:(NSString *)sourceTag {
+    if (!buf || bufLen < 24 || hitOffset >= bufLen) return;
+    size_t minScan = (hitOffset > 24576) ? (hitOffset - 24576) : 0;
+    size_t textStart = hitOffset;
+    while (textStart > minScan && isLikelyJSONTextByte(buf[textStart - 1])) {
+        textStart--;
+    }
+
+    for (size_t pos = textStart; pos <= hitOffset; pos++) {
+        if (buf[pos] != '{') continue;
+        size_t look = pos + 1;
+        while (look < bufLen && (buf[look] == ' ' || buf[look] == '\n' || buf[look] == '\r' || buf[look] == '\t')) {
+            look++;
+        }
+        if (look >= bufLen || buf[look] != '"') continue;
+
+        int depth = 0;
+        BOOL inString = NO;
+        BOOL escaped = NO;
+        size_t maxEnd = MIN(bufLen, pos + kMaxOrderJSONBytes);
+        size_t endPos = 0;
+        for (size_t cur = pos; cur < maxEnd; cur++) {
+            uint8_t c = buf[cur];
+            if (!isLikelyJSONTextByte(c)) break;
+            if (inString) {
+                if (escaped) escaped = NO;
+                else if (c == '\\') escaped = YES;
+                else if (c == '"') inString = NO;
+            } else {
+                if (c == '"') inString = YES;
+                else if (c == '{') depth++;
+                else if (c == '}') {
+                    depth--;
+                    if (depth == 0) {
+                        endPos = cur;
+                        break;
+                    }
+                }
+            }
+        }
+        if (endPos > pos && endPos < hitOffset) {
+            pos = endPos;
+            continue;
+        }
+        if (endPos >= hitOffset && (endPos - pos) >= 16) {
+            NSData *slice = [NSData dataWithBytesNoCopy:(void *)(buf + pos) length:(endPos - pos + 1) freeWhenDone:NO];
+            id jsonObj = [NSJSONSerialization JSONObjectWithData:slice options:0 error:nil];
+            if ([jsonObj isKindOfClass:[NSDictionary class]]) {
+                NSDictionary *dict = (NSDictionary *)jsonObj;
+                GSMPhoneProbeEvent *ev = [GSMOrderPayloadSniffer extractPhoneProbeFromJSONDictionary:dict sourceTag:sourceTag];
+                if (ev && (ev.phoneKeyNames.count > 0 || ev.primaryNormalizedPhone.length > 0)) {
+                    [self queuePhoneProbeLockedIfNeeded:ev];
+                    return;
+                }
+            }
+        }
+    }
+}
+
 + (BOOL)extractDoubleValueFromStatsObj:(id)raw outValue:(double *)outVal {
     if (!raw || [raw isKindOfClass:[NSNull class]]) return NO;
     if ([raw isKindOfClass:[NSDictionary class]]) {
@@ -1635,6 +2105,7 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
             GSMSniffedOrder *ord = [self extractOrderAroundOffset:hitOff inBuffer:buf length:len sourceTag:sourceTag];
             if (ord) {
                 [self queuePartnerProbeLockedIfNeeded:ord];
+                [self queuePhoneProbeLockedIfNeeded:ord.phoneProbeEvent];
                 if (![_handledOrderIds containsObject:ord.orderId]) {
                     [self cacheParsedOrder:ord];
                     [candidates addObject:ord];
@@ -1673,6 +2144,7 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
             GSMSniffedOrder *ord = [self extractOrderAroundOffset:hitOff inBuffer:buf length:len sourceTag:sourceTag];
             if (ord) {
                 [self queuePartnerProbeLockedIfNeeded:ord];
+                [self queuePhoneProbeLockedIfNeeded:ord.phoneProbeEvent];
                 if (![_handledOrderIds containsObject:ord.orderId]) {
                     [self cacheParsedOrder:ord];
                     BOOL exists = NO;
@@ -1708,6 +2180,26 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
             size_t adv = (size_t)(hit - cur) + kARLen;
             cur += adv;
             rem -= adv;
+        }
+    }
+
+    // 1D. Passive Customer Phone / Contact Telemetry scan (catches standalone call/trip JSONs without fee/service keys)
+    if (_phoneProbeHandler) {
+        static const char *kPhoneNeedles[3] = { "phone", "Phone", "mobile" };
+        static const size_t kPhoneNeedleLens[3] = { 5, 5, 6 };
+        for (int pn = 0; pn < 3; pn++) {
+            const uint8_t *cur = buf;
+            size_t rem = len;
+            int pHits = 0;
+            while (rem >= kPhoneNeedleLens[pn] && pHits < 16) {
+                const uint8_t *hit = (const uint8_t *)memmem(cur, rem, kPhoneNeedles[pn], kPhoneNeedleLens[pn]);
+                if (!hit) break;
+                pHits++;
+                [self scanStandalonePhoneAroundOffsetLocked:(size_t)(hit - buf) inBuffer:buf length:len sourceTag:sourceTag];
+                size_t adv = (size_t)(hit - cur) + kPhoneNeedleLens[pn];
+                cur += adv;
+                rem -= adv;
+            }
         }
     }
 }
@@ -1792,7 +2284,7 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
 
         // 3. SQLite WAL Checkpoint Wrap-Around Head Read:
         // When SQLite checkpoints Cache.db-wal, the file size stays >256KB on disk while new frames wrap around to offset 32 (Head)!
-        if (!matchedTarget && (size_t)st.st_size > maxRead) {
+        if ((!matchedTarget || (_phoneProbeHandler != nil && st.st_size == prevSize)) && (size_t)st.st_size > maxRead) {
             size_t headLen = MIN(maxRead, (size_t)st.st_size);
             ssize_t hn = pread(fd, buf, headLen, 0);
             if (hn > 64) {
@@ -2289,6 +2781,7 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
     } @finally {
         [_lock unlock];
         [self flushPendingPartnerProbes];
+        [self flushPendingPhoneProbes];
     }
 }
 
@@ -2486,6 +2979,7 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
 
                 [self flushPendingPartnerProbes];
                 [self flushPendingDriverStatsProbes];
+                [self flushPendingPhoneProbes];
 
                 if (ambushToFire || orderToFire) {
                     evtCopy(ambushToFire, orderToFire);
@@ -2741,6 +3235,7 @@ static inline BOOL isLikelyJSONTextByte(uint8_t b) {
     } @finally {
         [_lock unlock];
         [self flushPendingPartnerProbes];
+        [self flushPendingPhoneProbes];
     }
 }
 

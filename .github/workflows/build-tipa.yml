@@ -62,9 +62,9 @@ jobs:
       - name: Publish Direct Download Release for Safari iPhone
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v5.6.7-ts
-          name: "Pin & Nhiệt Độ v5.6.7 (Chuẩn GSM 3.21.1 + Fix Font Tiếng Việt Log/Telegram) & Soi Giá Gốc v1.1.1"
-          body: "Cập nhật từ bản giải mã GSM Driver 3.21.1: (1) Bổ sung đọc trường auto_accept ([TỰ NHẬN]), shuttle_path_info cho GroupOrder & key kindRideOrderId trong MDStorage; (2) Sửa triệt để lỗi font/ký tự rác (©, •, Ngö, Phuròng, Thänh Phö Hà Nöi) khi fallback OCR trên iOS 14/15 giúp Sổ Nhật Ký và thẻ Telegram sạch đẹp chuẩn tiếng Việt; (3) Kèm Soi Giá Gốc v1.1 (iPhone 6s Ultra-Lite) bắt full 100% đơn thường + Tự động nhận chuyến."
+          tag_name: v5.6.8-ts
+          name: "Pin & Nhiệt Độ v5.6.8 (Log SĐT Khách Telegram + Đẩy Gọi 1 Chạm Bark iPhone 16) & Soi Giá Gốc v1.1.1"
+          body: "Cập nhật v5.6.8: (1) Trích xuất & ghi log chẩn đoán [PHONE-DIAG] toàn bộ key/SĐT khách từ Cache Xanh SM (Bike/Food/Express/Standalone JSON) gửi về Telegram Full Log để kiểm chứng trực tiếp; (2) Tự chuẩn hóa SĐT VN (0xxx / +84 -> 0...) và đẩy 1 chạm tel:// qua Bark 0.2s sang iPhone 16 lắp SIM (lọc trùng mỗi đơn, không đẩy số tài xế/số bị che); (3) Thêm công tắc bật/tắt đẩy SĐT Bark trong Mục 3."
           prerelease: false
           files: |
             build/PinNhietDo_TS.tipa

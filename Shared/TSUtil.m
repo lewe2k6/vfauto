@@ -448,6 +448,7 @@ NSString *sanitizeBarkKeyOrURL(NSString *rawInput) {
         _mapRelayTopic            = @"";
         _mapRelayBarkKey          = @"";
         _mapRelayReturnToDriver   = YES;
+        _autoRelayPhoneToBark     = YES;
 
         _telegramLogEnabled        = NO;
         _telegramBotToken          = @"";
@@ -588,6 +589,7 @@ NSString *sanitizeBarkKeyOrURL(NSString *rawInput) {
         cfg.mapRelayBarkKey = sanitizeBarkKeyOrURL(dict[@"mapRelayBarkKey"]);
     }
     if (dict[@"mapRelayReturnToDriver"]) cfg.mapRelayReturnToDriver = [dict[@"mapRelayReturnToDriver"] boolValue];
+    if (dict[@"autoRelayPhoneToBark"])   cfg.autoRelayPhoneToBark   = [dict[@"autoRelayPhoneToBark"] boolValue];
 
     if (dict[@"telegramLogEnabled"])        cfg.telegramLogEnabled        = [dict[@"telegramLogEnabled"] boolValue];
     if ([dict[@"telegramBotToken"] isKindOfClass:[NSString class]]) {
@@ -758,6 +760,7 @@ NSString *sanitizeBarkKeyOrURL(NSString *rawInput) {
         @"mapRelayTopic":            cleanTopic,
         @"mapRelayBarkKey":          sanitizeBarkKeyOrURL(self.mapRelayBarkKey) ?: @"",
         @"mapRelayReturnToDriver":   @(self.mapRelayReturnToDriver),
+        @"autoRelayPhoneToBark":     @(self.autoRelayPhoneToBark),
 
         @"telegramLogEnabled":        @(self.telegramLogEnabled),
         @"telegramBotToken":          [(self.telegramBotToken ?: @"") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]],
@@ -3626,16 +3629,25 @@ static BOOL postBarkPayloadSynchronously(NSString *barkKeyOrURL,
         endpointURL = [NSString stringWithFormat:@"https://api.day.app/%@", clean];
     }
 
-    NSDictionary *barkDict = @{
+    BOOL isTelURL = [openURLString hasPrefix:@"tel:"];
+    NSString *copyPhone = isTelURL
+        ? [[openURLString stringByReplacingOccurrencesOfString:@"tel://" withString:@""]
+           stringByReplacingOccurrencesOfString:@"tel:" withString:@""]
+        : nil;
+
+    NSMutableDictionary *barkDict = [@{
         @"device_key": deviceKeyOnly ?: @"",
         @"title":      title ?: @"Xanh SM -> Mở Google Maps",
         @"body":       body ?: @"Chạm để mở Google Maps chỉ đường ngay",
         @"url":        openURLString ?: @"",
-        @"group":      @"XanhSM",
+        @"group":      isTelURL ? @"XanhSM-Call" : @"XanhSM",
         @"level":      @"timeSensitive",
-        @"sound":      @"minuet",
+        @"sound":      isTelURL ? @"bell" : @"minuet",
         @"isArchive":  @"1"
-    };
+    } mutableCopy];
+    if (copyPhone.length >= 8) {
+        barkDict[@"copy"] = copyPhone;
+    }
     NSData *barkData = [NSJSONSerialization dataWithJSONObject:barkDict options:0 error:nil];
     if (!barkData) return NO;
 
@@ -3873,6 +3885,48 @@ void dispatchMapRelayPayloadAsync(double lat,
                                   FilterConfig *config,
                                   void (^completion)(BOOL ok, NSString *detail)) {
     dispatchMapRelayPayloadWithNonceAsync(lat, lng, hasCoords, queryLabel, sourceTag, nil, config, completion);
+}
+
+void dispatchPhoneCallBarkRelayAsync(NSString *normalizedPhone,
+                                     NSString *actorLabel,
+                                     NSString *serviceTitle,
+                                     NSString *orderId,
+                                     FilterConfig *config) {
+    NSString *phone = [normalizedPhone isKindOfClass:[NSString class]]
+        ? [normalizedPhone stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
+        : @"";
+    if (phone.length < 8) return;
+
+    FilterConfig *cfg = config ?: [FilterConfig loadFromDisk];
+    if (!cfg.autoRelayPhoneToBark) return;
+
+    NSString *barkKey = sanitizeBarkKeyOrURL(cfg.mapRelayBarkKey);
+    if (barkKey.length < 6) return;
+
+    NSString *svcCopy   = (serviceTitle.length > 0) ? [serviceTitle copy] : @"Xanh SM";
+    NSString *actorCopy = (actorLabel.length > 0) ? [actorLabel copy] : @"Khách";
+    NSString *oidShort  = (orderId.length >= 6) ? [orderId substringFromIndex:(orderId.length - 6)] : (orderId ?: @"-");
+
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+        NSString *telURI    = [NSString stringWithFormat:@"tel://%@", phone];
+        NSString *barkTitle = [NSString stringWithFormat:@"Gọi Khách • %@", svcCopy];
+        NSString *barkBody  = [NSString stringWithFormat:@"%@ (%@) — Chạm để gọi bằng SIM iPhone 16!", phone, actorCopy];
+        BOOL usedIP = NO;
+        NSError *bErr = nil;
+        BOOL ok = postBarkPayloadSynchronously(barkKey, barkTitle, barkBody, telURI, &usedIP, &bErr);
+        if (ok) {
+            appendDaemonLog(@"[BARK SĐT] Đã đẩy %@ (%@ | id=..%@) sang iPhone 16%@ — 1 chạm gọi ngay!",
+                            phone,
+                            actorCopy,
+                            oidShort,
+                            usedIP ? @" [Xuyên DNS]" : @"");
+        } else {
+            appendDaemonLog(@"[LỖI BARK SĐT] Không đẩy được %@: %@",
+                            phone,
+                            bErr.localizedDescription ?: @"Kiểm tra Key Bark / mạng");
+        }
+        notify_post(kNotifyStatsUpdated);
+    });
 }
 
 static NSString *extractBarkKeyCandidateFromNtfyJSONLines(NSData *rawData) {
