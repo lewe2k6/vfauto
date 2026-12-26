@@ -67,9 +67,9 @@ jobs:
       - name: Publish Direct Download Release for Safari iPhone
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v5.6.11-ts
-          name: "Pin & Nhiệt Độ v5.6.11 (Fix Crash sig:5, Diệt Spam AR-SYNC & EXP-MÃ, Chống Bắn Đúp Map, Lọc % OCR)"
-          body: "Khắc phục triệt để toàn bộ lỗi phát hiện từ log chạy thực tế: (1) Vá tận gốc crash sig:5 (SIGTRAP) của FBSDisplayLayoutMonitor khi xoay vòng/mất layout lúc chuyển app; (2) Diệt 100% spam [AR-SYNC] lặp & chặn CacheDB cũ đè AR thấp lên AR thực từ CacheWAL; (3) Chống bắn đúp [BẮN MAP] cách nhau 1-2s (khóa đồng bộ + nâng claimAfterEpoch 4.4s + lọc trùng tọa độ 6.5s); (4) Sắp xếp mã partner_trip_id & chỉ log 1 lần khi có mã thật (bỏ sạch rác KHÔNG CÓ KEY); (5) Lọc ký tự OCR '%' dính đầu tên đơn (VD: '% Green Express Instant')."
+          tag_name: v5.6.12-ts
+          name: "Pin & Nhiệt Độ v5.6.12 (Fix Quét SĐT Full: MDStorage Prefs + APFS WAL Polling + Luôn Gửi [PHONE-DIAG] Lên Telegram)"
+          body: "Khắc phục triệt để lỗi chưa hiện [PHONE-DIAG] & SĐT khách trên v5.6.12: (1) Bổ sung quét trực tiếp key customer_phone_number trong MDStorage Preferences (vn.gsm.md.plist / cfprefsd) và tự lọc bỏ SĐT riêng của tài xế; (2) Bổ sung nhịp kiểm tra stat O(1) định kỳ 2.4s + quét khởi động tức thì để bắt đủ mọi ghi nhận APFS WAL mmap & fsCachedData (180s) + Docs/AppSupport kể cả khi kqueue không nổ sự kiện; (3) Cho phép [PHONE-DIAG] luôn gửi về Telegram kể cả khi đang bật chế độ Chỉ Thẻ Đơn (Mode 0) + in dòng khởi động [PHONE-DIAG] xác nhận container ngay khi bật v5.6.12; (4) Gỡ khóa chặn ULID cũ hơn để đơn ghép / nối chuyến luôn hiện đủ SĐT."
           prerelease: false
           files: |
             build/PinNhietDo_TS.tipa

@@ -1562,8 +1562,74 @@ static void gsmWalkPhoneJSONNode(id node,
     }
 }
 
++ (NSDictionary *)extractCustomerScopedPreferencesFromDictionary:(NSDictionary *)rawPrefs {
+    if (![rawPrefs isKindOfClass:[NSDictionary class]] || rawPrefs.count == 0) return @{};
+    NSMutableDictionary *scoped = [NSMutableDictionary dictionaryWithCapacity:8];
+    NSArray<NSString *> *allowTokens = @[
+        @"customer", @"passenger", @"receiver", @"sender", @"buyer", @"seller",
+        @"order_id", @"orderid", @"group_id", @"groupid",
+        @"active_order", @"current_order", @"intrip", @"booking", @"trip"
+    ];
+    NSArray<NSString *> *denyExact = @[
+        @"phonenumber", @"phone_number", @"phone", @"mobile", @"tel",
+        @"driver_phone", @"driverphone", @"user_phone", @"userphone", @"my_phone"
+    ];
+    NSArray<NSString *> *denySubstr = @[
+        @"driver", @"account", @"profile", @"login", @"auth", @"session", @"token", @"fcm", @"apns", @"device"
+    ];
+
+    for (id rawKey in rawPrefs) {
+        if (![rawKey isKindOfClass:[NSString class]]) continue;
+        NSString *keyStr = (NSString *)rawKey;
+        NSString *lk = [keyStr lowercaseString];
+
+        BOOL denied = NO;
+        for (NSString *ex in denyExact) {
+            if ([lk isEqualToString:ex]) { denied = YES; break; }
+        }
+        if (denied) continue;
+        for (NSString *ds in denySubstr) {
+            if ([lk containsString:ds]) { denied = YES; break; }
+        }
+        if (denied) continue;
+
+        BOOL allowed = NO;
+        for (NSString *tok in allowTokens) {
+            if ([lk containsString:tok]) { allowed = YES; break; }
+        }
+        if (!allowed) continue;
+
+        id val = rawPrefs[rawKey];
+        if (!val || [val isKindOfClass:[NSNull class]]) continue;
+        if ([val isKindOfClass:[NSData class]]) {
+            NSData *d = (NSData *)val;
+            if (d.length > 0 && d.length <= 262144) {
+                id parsed = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+                if (parsed) {
+                    scoped[keyStr] = parsed;
+                    continue;
+                }
+            }
+        } else if ([val isKindOfClass:[NSString class]]) {
+            NSString *s = [(NSString *)val stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if (s.length >= 2 && s.length <= 262144 &&
+                ([s hasPrefix:@"{"] || [s hasPrefix:@"["])) {
+                NSData *d = [s dataUsingEncoding:NSUTF8StringEncoding];
+                id parsed = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+                if (parsed) {
+                    scoped[keyStr] = parsed;
+                    continue;
+                }
+            }
+        }
+        scoped[keyStr] = val;
+    }
+    return scoped;
+}
+
 - (NSArray<NSString *> *)readActiveOrderULIDsFromPreferencesWithConfig:(FilterConfig *)config {
     NSMutableArray<NSString *> *ulids = [NSMutableArray arrayWithCapacity:8];
+    NSMutableDictionary *mergedPrefsForPhone = (_phoneProbeHandler != nil) ? [NSMutableDictionary dictionaryWithCapacity:16] : nil;
 
     // 1. Live in-memory cfprefsd query (0.02ms, works even before plist flushes to disk)
     @try {
@@ -1574,6 +1640,9 @@ static void gsmWalkPhoneJSONNode(id node,
             if (allPrefs) {
                 NSDictionary *nsPrefs = (__bridge_transfer NSDictionary *)allPrefs;
                 [self collectULIDsRecursivelyFromObject:nsPrefs intoArray:ulids];
+                if (mergedPrefsForPhone && [nsPrefs isKindOfClass:[NSDictionary class]]) {
+                    [mergedPrefsForPhone addEntriesFromDictionary:nsPrefs];
+                }
             }
         }
     } @catch (NSException *ex) {}
@@ -1586,6 +1655,21 @@ static void gsmWalkPhoneJSONNode(id node,
             id plistObj = [NSPropertyListSerialization propertyListWithData:plistData options:NSPropertyListImmutable format:NULL error:nil];
             if (plistObj) {
                 [self collectULIDsRecursivelyFromObject:plistObj intoArray:ulids];
+                if (mergedPrefsForPhone && [plistObj isKindOfClass:[NSDictionary class]]) {
+                    [mergedPrefsForPhone addEntriesFromDictionary:(NSDictionary *)plistObj];
+                }
+            }
+        }
+    }
+
+    // 3. v5.6.12: Passive MDStorage customer_phone_number / customer_* probe from vn.gsm.md UserDefaults
+    // Strictly excludes driver's own LocalPreferences.phoneNumber so only customer/order fields are inspected.
+    if (mergedPrefsForPhone.count > 0) {
+        NSDictionary *custOnlyPrefs = [GSMOrderPayloadSniffer extractCustomerScopedPreferencesFromDictionary:mergedPrefsForPhone];
+        if (custOnlyPrefs.count > 0) {
+            GSMPhoneProbeEvent *prefEv = [GSMOrderPayloadSniffer extractPhoneProbeFromJSONDictionary:custOnlyPrefs sourceTag:@"Prefs"];
+            if (prefEv) {
+                [self queuePhoneProbeLockedIfNeeded:prefEv];
             }
         }
     }
@@ -2404,7 +2488,7 @@ static void gsmWalkPhoneJSONNode(id node,
                            sourceTag:@"CacheDB"
                       intoCandidates:candidates];
             [self scanRecentFilesInDirectory:[self->_cachedCacheDirPath stringByAppendingPathComponent:@"fsCachedData"]
-                                   maxAgeSec:60.0
+                                   maxAgeSec:180.0
                                     maxDepth:0
                                     nowEpoch:now
                                  targetULIDs:targetULIDs
@@ -2412,9 +2496,12 @@ static void gsmWalkPhoneJSONNode(id node,
                               intoCandidates:candidates];
         }
 
-        // 2. Scan broader container dirs at most once every 0.8s (only if primary CacheWAL/FSCache didn't already match active ULID)
+        // 2. Scan broader container dirs: every 0.8s if target missing, OR every 3.5s when phoneProbeHandler is active
+        // so secondary caches (Library/Caches, Documents, AppSupp, tmp) are still audited for active-trip contact payloads.
         BOOL alreadyHasTarget = (targetULIDs.count > 0 && self->_parsedOrderCache[targetULIDs.firstObject] != nil);
-        if (!alreadyHasTarget && self->_cachedContainerPath.length > 0 && (now - self->_lastDeepDirScanEpoch) >= 0.80) {
+        BOOL needDeepScan = (!alreadyHasTarget && (now - self->_lastDeepDirScanEpoch) >= 0.80) ||
+                            (self->_phoneProbeHandler != nil && (now - self->_lastDeepDirScanEpoch) >= 3.50);
+        if (needDeepScan && self->_cachedContainerPath.length > 0) {
             self->_lastDeepDirScanEpoch = now;
             NSArray<NSArray<NSString *> *> *containerDirs = @[
                 @[ [self->_cachedContainerPath stringByAppendingPathComponent:@"Library/Caches"],              @"LibCache" ],
@@ -2424,7 +2511,7 @@ static void gsmWalkPhoneJSONNode(id node,
             ];
             for (NSArray<NSString *> *dEntry in containerDirs) {
                 [self scanRecentFilesInDirectory:dEntry[0]
-                                       maxAgeSec:60.0
+                                       maxAgeSec:120.0
                                         maxDepth:1
                                         nowEpoch:now
                                      targetULIDs:targetULIDs
@@ -2843,6 +2930,8 @@ static void gsmWalkPhoneJSONNode(id node,
 
         int watchedFds[5] = { -1, -1, -1, -1, -1 };
         NSString *watchedPaths[5] = { nil, nil, nil, nil, nil };
+        BOOL didInitialBootScan = NO;
+        NSUInteger idleTimeoutCount = 0;
 
         while (YES) {
             @autoreleasepool {
@@ -2930,13 +3019,27 @@ static void gsmWalkPhoneJSONNode(id node,
                 timeout.tv_sec = 1;
                 timeout.tv_nsec = 200000000L; // 1.2s periodic refresh in case new files (e.g. Cache.db-wal) appear
 
-                int nev = kevent(kq, NULL, 0, events, 8, &timeout);
-                if (nev < 0) {
-                    if (errno == EINTR) continue;
-                    break;
-                }
-                if (nev == 0) {
-                    continue;
+                int nev = 0;
+                if (!didInitialBootScan) {
+                    // v5.6.12: Run 1 immediate startup scan right after watch setup so active trip caches/Prefs are checked on boot.
+                    didInitialBootScan = YES;
+                } else {
+                    nev = kevent(kq, NULL, 0, events, 8, &timeout);
+                    if (nev < 0) {
+                        if (errno == EINTR) continue;
+                        break;
+                    }
+                    if (nev == 0) {
+                        // v5.6.12: APFS SQLite WAL mmap writes & atomic cfprefsd renames may not trigger EVFILT_VNODE.
+                        // Run an O(1) stat-guarded fallback pass every 2nd timeout (~2.4s) to guarantee zero missed updates.
+                        idleTimeoutCount++;
+                        if (idleTimeoutCount < 2) {
+                            continue;
+                        }
+                        idleTimeoutCount = 0;
+                    } else {
+                        idleTimeoutCount = 0;
+                    }
                 }
 
                 // Re-open any rotated/deleted vnode immediately

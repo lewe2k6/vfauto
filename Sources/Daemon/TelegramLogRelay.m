@@ -360,8 +360,9 @@ static const NSUInteger kTelegramMaxQueueItems  = 600;   // RAM ceiling when off
 - (void)enqueueSystemLogLine:(NSString *)formattedLine {
     if (!formattedLine || formattedLine.length == 0) return;
     NSString *lineCopy = [formattedLine copy];
+    BOOL isPhoneDiag = ([lineCopy containsString:@"[PHONE-DIAG]"]);
     dispatch_async(_queue, ^{
-        if (!self->_enabled || self->_logMode != 1 || self->_botToken.length < 15 || self->_chatId.length < 2) {
+        if (!self->_enabled || (!isPhoneDiag && self->_logMode != 1) || self->_botToken.length < 15 || self->_chatId.length < 2) {
             return;
         }
         [self->_pendingSystemLines addObject:lineCopy];

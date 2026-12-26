@@ -1790,11 +1790,11 @@ static int runWorkerMain(void) {
             }
             [phoneTgLock unlock];
 
-            // Guard against stale historical records sitting in Cache.db-wal from earlier hours
+            // Guard against stale historical records sitting in Cache.db-wal (>45 min old), while allowing GroupOrder / chained trips
             if (ev.orderId.length == 26 && !matchesAcceptedId) {
                 double ulidEpoch = [GSMOrderPayloadSniffer decodeULIDTimestampEpoch:ev.orderId];
                 double nowWall   = [[NSDate date] timeIntervalSince1970];
-                if ((ulidEpoch > 0.0 && (nowWall - ulidEpoch) > 2700.0) || isOlderThanNewest) {
+                if (ulidEpoch > 0.0 && (nowWall - ulidEpoch) > 2700.0) {
                     return;
                 }
             }
@@ -1856,6 +1856,7 @@ static int runWorkerMain(void) {
         if (!hadPreviousVersion) {
             CIImage *probeImg = [engine captureScreenCIImage];
             BOOL screenOk = (probeImg != nil && engine.lastCaptureHadPixels);
+            NSString *contDiag = [[GSMOrderPayloadSniffer sharedSniffer] resolvedContainerSummaryWithConfig:config] ?: @"?";
             appendDaemonLog(@"pind v%@ Siêu Nhẹ RAM%@ + Snipe kqueue + Bắn Map + DB 3 Sàn (%ld quán + %ld ghim) chạy (WD:%d WK:%d, Quét:%@)",
                             kCurrentDaemonVersion,
                             lowRAMMode ? @" (2GB)" : @"",
@@ -1863,6 +1864,7 @@ static int runWorkerMain(void) {
                             (long)foodEngine.loadedStreetPinCount,
                             getRunningWatchdogPID(), myPid,
                             screenOk ? @"OK" : @"LỖI");
+            appendDaemonLog(@"[PHONE-DIAG] Sẵn sàng quét Cache + Prefs (v%@) | %@", kCurrentDaemonVersion, contDiag);
             notify_post(kNotifyStatsUpdated);
         }
 

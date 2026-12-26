@@ -131,6 +131,7 @@
 
 // Exposed for unit/self-test verification of JSON parsing, phone normalization, raw buffer extraction & ULID decoding
 + (NSString *)normalizeVNPhoneNumber:(NSString *)rawValue outIsMasked:(BOOL *)outIsMasked;
++ (NSDictionary *)extractCustomerScopedPreferencesFromDictionary:(NSDictionary *)rawPrefs;
 + (GSMPhoneProbeEvent *)extractPhoneProbeFromJSONDictionary:(NSDictionary *)rootDict
                                                   sourceTag:(NSString *)sourceTag;
 + (BOOL)textIndicatesShopeeSellerOrBuyer:(NSString *)rawText;

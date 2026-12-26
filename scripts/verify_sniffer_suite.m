@@ -465,10 +465,10 @@ int main(int argc, const char *argv[]) {
                     elapsedOfflineMs);
 
         // ---------------------------------------------------------------------
-        // TEST 11: v5.6.11 Regression Guards — Food Pause 'NGHỈ 120s' & Active Trip 'TRONG CUỐC' Pill Rendering
+        // TEST 11: v5.6.12 Regression Guards — Food Pause 'NGHỈ 120s' & Active Trip 'TRONG CUỐC' Pill Rendering
         // ---------------------------------------------------------------------
-        ASSERT_TRUE([kCurrentDaemonVersion isEqualToString:@"5.6.11"],
-                    "kCurrentDaemonVersion must be 5.6.11 (got %s)", [kCurrentDaemonVersion UTF8String]);
+        ASSERT_TRUE([kCurrentDaemonVersion isEqualToString:@"5.6.12"],
+                    "kCurrentDaemonVersion must be 5.6.12 (got %s)", [kCurrentDaemonVersion UTF8String]);
         CGImageRef imgPause = [StealthStatusPillHUD createPillBitmapWithText:@"NGHỈ 120s"
                                                                    isCompact:YES
                                                                        bgRed:0.15 bgGreen:0.10 bgBlue:0.03 bgAlpha:0.91
@@ -2246,6 +2246,38 @@ int main(int argc, const char *argv[]) {
         // 29D: Leading '%' OCR icon noise must be stripped cleanly
         ASSERT_TRUE([[TelegramLogRelay cleanOCRAddressText:@"% Green Express Instant"] isEqualToString:@"Green Express Instant"],
                     "29D: cleanOCRAddressText must strip leading '%% ' OCR icon noise");
+
+        // =====================================================================
+        // TEST 30: v5.6.12 MDStorage Prefs Customer Scope (Ignore Driver Own phoneNumber)
+        // =====================================================================
+        NSDictionary *mockDriverPrefs = @{
+            @"phoneNumber": @"0911111111",                 // LocalPreferences.phoneNumber (driver own login phone -> MUST IGNORE!)
+            @"driver_phone": @"+84922222222",              // Driver phone -> MUST IGNORE!
+            @"user_profile": @{ @"phone_number": @"0933333333" },
+            @"order_id": @"01KZZZZZZZAAABBBCCCDDD30A1",
+            @"customer_name": @"Nguyen Van Khach",
+            @"customer_phone_number": @"+84987654321"      // MDStorage persisted customer key -> MUST CAPTURE!
+        };
+        NSDictionary *scopedPrefs = [GSMOrderPayloadSniffer extractCustomerScopedPreferencesFromDictionary:mockDriverPrefs];
+        ASSERT_TRUE(scopedPrefs[@"phoneNumber"] == nil &&
+                    scopedPrefs[@"driver_phone"] == nil &&
+                    scopedPrefs[@"user_profile"] == nil &&
+                    [scopedPrefs[@"customer_phone_number"] isEqualToString:@"+84987654321"],
+                    "30A: extractCustomerScopedPreferencesFromDictionary must exclude driver login phoneNumber and keep customer_phone_number");
+
+        GSMPhoneProbeEvent *prefPhoneEv = [GSMOrderPayloadSniffer extractPhoneProbeFromJSONDictionary:scopedPrefs sourceTag:@"Prefs"];
+        ASSERT_TRUE(prefPhoneEv != nil &&
+                    [prefPhoneEv.primaryNormalizedPhone isEqualToString:@"0987654321"] &&
+                    [prefPhoneEv.orderId isEqualToString:@"01KZZZZZZZAAABBBCCCDDD30A1"] &&
+                    [prefPhoneEv.sniffSourceTag isEqualToString:@"Prefs"],
+                    "30B: Prefs phone probe must extract normalized customer phone 0987654321 and never driver phone (got '%s')",
+                    [prefPhoneEv.primaryNormalizedPhone ?: @"" UTF8String]);
+
+        // 30C: Driver-only Prefs (no customer keys) must yield empty scope & zero phone probe
+        NSDictionary *driverOnlyPrefs = @{ @"phoneNumber": @"0911111111", @"login_phone": @"0944444444" };
+        NSDictionary *emptyScoped = [GSMOrderPayloadSniffer extractCustomerScopedPreferencesFromDictionary:driverOnlyPrefs];
+        ASSERT_TRUE(emptyScoped.count == 0,
+                    "30C: Driver-only Prefs must produce empty scoped dict (got %lu keys)", (unsigned long)emptyScoped.count);
 
         printf("==> Verification Suite Complete: %d passed, %d failed.\n", gPasses, gFailures);
         return (gFailures == 0) ? 0 : 1;
