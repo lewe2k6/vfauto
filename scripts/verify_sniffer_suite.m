@@ -2297,7 +2297,7 @@ int main(int argc, const char *argv[]) {
             if (ev.primaryNormalizedPhone.length > 0) [binPhones addObject:ev.primaryNormalizedPhone];
         }];
         NSString *binPath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"test_rawbin_phone_v5613.plist"];
-        NSString *binPayload = @"bplist00\x01\x02customer_phone_number\x5c\x0b+84976543210\x03\x01\x02padding_padding_padding_padding_padding_padding_padding";
+        NSString *binPayload = @"bplist00\x01\x02" @"customer_phone_number\x5c\x0b+84976543210\x03\x01\x02padding_padding_padding_padding_padding_padding_padding";
         [binPayload writeToFile:binPath atomically:YES encoding:NSISOLatin1StringEncoding error:nil];
         NSMutableArray<GSMSniffedOrder *> *binCands = [NSMutableArray array];
         [binSniff scanFileTailAtPath:binPath maxAgeSec:60.0 nowEpoch:[[NSDate date] timeIntervalSince1970] targetULIDs:@[] sourceTag:@"PrefsDir" intoCandidates:binCands];
