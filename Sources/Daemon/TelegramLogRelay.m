@@ -142,25 +142,28 @@ static const NSUInteger kTelegramMaxQueueItems  = 600;   // RAM ceiling when off
 
 + (NSString *)formatOrderCardHTMLFromRecord:(NSDictionary *)rec {
     if (![rec isKindOfClass:[NSDictionary class]]) return @"";
-    NSString *action   = [rec[@"action"] isKindOfClass:[NSString class]] ? rec[@"action"] : @"INFO";
-    NSString *timeStr  = [rec[@"timeStr"] isKindOfClass:[NSString class]] ? rec[@"timeStr"] : @"";
-    NSString *service  = [rec[@"service"] isKindOfClass:[NSString class]] ? rec[@"service"] : @"Xanh SM";
-    NSString *source   = [rec[@"source"] isKindOfClass:[NSString class]] ? rec[@"source"] : @"";
-    NSString *orderId  = [rec[@"orderId"] isKindOfClass:[NSString class]] ? rec[@"orderId"] : @"";
-    NSInteger origFare = [rec[@"origFare"] respondsToSelector:@selector(integerValue)] ? [rec[@"origFare"] integerValue] : 0;
-    NSInteger payFare  = [rec[@"payFare"] respondsToSelector:@selector(integerValue)] ? [rec[@"payFare"] integerValue] : 0;
-    NSInteger discount = [rec[@"discount"] respondsToSelector:@selector(integerValue)] ? [rec[@"discount"] integerValue] : 0;
-    double pKm         = [rec[@"pickupKm"] respondsToSelector:@selector(doubleValue)] ? [rec[@"pickupKm"] doubleValue] : 0.0;
-    double dKm         = [rec[@"deliveryKm"] respondsToSelector:@selector(doubleValue)] ? [rec[@"deliveryKm"] doubleValue] : 0.0;
-    NSString *pName    = [rec[@"pickupName"] isKindOfClass:[NSString class]] ? rec[@"pickupName"] : @"";
-    NSString *pAddrRaw = [rec[@"pickupAddr"] isKindOfClass:[NSString class]] ? rec[@"pickupAddr"] : @"";
-    NSString *dName    = [rec[@"dropoffName"] isKindOfClass:[NSString class]] ? rec[@"dropoffName"] : @"";
-    NSString *dAddrRaw = [rec[@"dropoffAddr"] isKindOfClass:[NSString class]] ? rec[@"dropoffAddr"] : @"";
-    NSString *pAddr    = [self cleanOCRAddressText:pAddrRaw];
-    NSString *dAddr    = [self cleanOCRAddressText:dAddrRaw];
-    NSString *notes    = [rec[@"notes"] isKindOfClass:[NSString class]] ? rec[@"notes"] : @"";
-    NSString *partner  = [rec[@"partnerId"] isKindOfClass:[NSString class]] ? rec[@"partnerId"] : @"";
-    NSString *reason   = [rec[@"reason"] isKindOfClass:[NSString class]] ? rec[@"reason"] : @"";
+    NSString *action     = [rec[@"action"] isKindOfClass:[NSString class]] ? rec[@"action"] : @"INFO";
+    NSString *timeStr    = [rec[@"timeStr"] isKindOfClass:[NSString class]] ? rec[@"timeStr"] : @"";
+    NSString *serviceRaw = [rec[@"service"] isKindOfClass:[NSString class]] ? rec[@"service"] : @"Xanh SM";
+    NSString *service    = [self cleanOCRAddressText:serviceRaw];
+    if (service.length == 0) service = @"Xanh SM";
+    NSString *source     = [rec[@"source"] isKindOfClass:[NSString class]] ? rec[@"source"] : @"";
+    NSString *orderId    = [rec[@"orderId"] isKindOfClass:[NSString class]] ? rec[@"orderId"] : @"";
+    NSInteger origFare   = [rec[@"origFare"] respondsToSelector:@selector(integerValue)] ? [rec[@"origFare"] integerValue] : 0;
+    NSInteger payFare    = [rec[@"payFare"] respondsToSelector:@selector(integerValue)] ? [rec[@"payFare"] integerValue] : 0;
+    NSInteger discount   = [rec[@"discount"] respondsToSelector:@selector(integerValue)] ? [rec[@"discount"] integerValue] : 0;
+    double pKm           = [rec[@"pickupKm"] respondsToSelector:@selector(doubleValue)] ? [rec[@"pickupKm"] doubleValue] : 0.0;
+    double dKm           = [rec[@"deliveryKm"] respondsToSelector:@selector(doubleValue)] ? [rec[@"deliveryKm"] doubleValue] : 0.0;
+    NSString *pName      = [rec[@"pickupName"] isKindOfClass:[NSString class]] ? rec[@"pickupName"] : @"";
+    NSString *pAddrRaw   = [rec[@"pickupAddr"] isKindOfClass:[NSString class]] ? rec[@"pickupAddr"] : @"";
+    NSString *dName      = [rec[@"dropoffName"] isKindOfClass:[NSString class]] ? rec[@"dropoffName"] : @"";
+    NSString *dAddrRaw   = [rec[@"dropoffAddr"] isKindOfClass:[NSString class]] ? rec[@"dropoffAddr"] : @"";
+    NSString *pAddr      = [self cleanOCRAddressText:pAddrRaw];
+    NSString *dAddr      = [self cleanOCRAddressText:dAddrRaw];
+    NSString *notes      = [rec[@"notes"] isKindOfClass:[NSString class]] ? rec[@"notes"] : @"";
+    NSString *partner    = [rec[@"partnerId"] isKindOfClass:[NSString class]] ? rec[@"partnerId"] : @"";
+    NSString *reasonRaw  = [rec[@"reason"] isKindOfClass:[NSString class]] ? rec[@"reason"] : @"";
+    NSString *reason     = [self cleanOCRAddressText:reasonRaw];
 
     NSString *badge = @"ℹ️ ĐƠN";
     if ([action isEqualToString:@"ACCEPT"])          badge = @"✅ ĐỚP CHUYẾN";

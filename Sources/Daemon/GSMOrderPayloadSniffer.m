@@ -2312,6 +2312,60 @@ static void gsmWalkPhoneJSONNode(id node,
                 rem -= adv;
             }
         }
+
+        // 1E. Raw binary/plist/SQLite customer-scoped phone key scan (for non-JSON containers)
+        static const char *kBinCustNeedles[4] = {
+            "customer_phone", "passenger_phone", "receiver_phone", "sender_phone"
+        };
+        static const size_t kBinCustLens[4] = { 14, 15, 14, 12 };
+        for (int bn = 0; bn < 4; bn++) {
+            const uint8_t *cur = buf;
+            size_t rem = len;
+            int bHits = 0;
+            while (rem >= kBinCustLens[bn] && bHits < 8) {
+                const uint8_t *hit = (const uint8_t *)memmem(cur, rem, kBinCustNeedles[bn], kBinCustLens[bn]);
+                if (!hit) break;
+                bHits++;
+                size_t keyEnd = (size_t)(hit - buf) + kBinCustLens[bn];
+                size_t winEnd = MIN(len, keyEnd + 96);
+                for (size_t p = keyEnd; p + 9 <= winEnd; p++) {
+                    uint8_t ch = buf[p];
+                    if (!(ch == '+' || ch == '0' || ch == '8')) continue;
+                    if (p > keyEnd && buf[p - 1] >= '0' && buf[p - 1] <= '9') continue;
+                    size_t q = p;
+                    while (q < winEnd && (q - p) < 20) {
+                        uint8_t qc = buf[q];
+                        if ((qc >= '0' && qc <= '9') || qc == '+' || qc == ' ' || qc == '-' || qc == '.') {
+                            q++;
+                        } else {
+                            break;
+                        }
+                    }
+                    if (q > p + 8) {
+                        NSString *rawTok = [[NSString alloc] initWithBytes:(buf + p) length:(q - p) encoding:NSASCIIStringEncoding];
+                        BOOL isMasked = NO;
+                        NSString *norm = [GSMOrderPayloadSniffer normalizeVNPhoneNumber:rawTok outIsMasked:&isMasked];
+                        if (norm.length >= 9) {
+                            GSMPhoneProbeEvent *bev = [[GSMPhoneProbeEvent alloc] init];
+                            bev.orderId = @"";
+                            bev.orderStatus = @"?";
+                            bev.pickupStatus = @"?";
+                            bev.serviceDisplayName = @"RawContainer";
+                            bev.primaryNormalizedPhone = norm;
+                            NSString *kLabel = [NSString stringWithUTF8String:kBinCustNeedles[bn]] ?: @"customer_phone";
+                            bev.phoneFindings = @[ [NSString stringWithFormat:@"%@=%@", kLabel, norm] ];
+                            bev.phoneKeyNames = @[ kLabel ];
+                            bev.sniffSourceTag = [NSString stringWithFormat:@"%@-Bin", sourceTag ?: @"Disk"];
+                            [self queuePhoneProbeLockedIfNeeded:bev];
+                            break;
+                        }
+                    }
+                }
+                size_t adv = (size_t)(hit - cur) + kBinCustLens[bn];
+                cur += adv;
+                rem -= adv;
+            }
+        }
     }
 }
 
@@ -2507,12 +2561,14 @@ static void gsmWalkPhoneJSONNode(id node,
                 @[ [self->_cachedContainerPath stringByAppendingPathComponent:@"Library/Caches"],              @"LibCache" ],
                 @[ [self->_cachedContainerPath stringByAppendingPathComponent:@"Documents"],                   @"Docs"     ],
                 @[ [self->_cachedContainerPath stringByAppendingPathComponent:@"Library/Application Support"], @"AppSupp"  ],
+                @[ [self->_cachedContainerPath stringByAppendingPathComponent:@"Library/Preferences"],         @"PrefsDir" ],
                 @[ [self->_cachedContainerPath stringByAppendingPathComponent:@"tmp"],                         @"Tmp"      ]
             ];
             for (NSArray<NSString *> *dEntry in containerDirs) {
+                int depth = ([dEntry[1] isEqualToString:@"PrefsDir"] || [dEntry[1] isEqualToString:@"Tmp"]) ? 0 : 2;
                 [self scanRecentFilesInDirectory:dEntry[0]
-                                       maxAgeSec:120.0
-                                        maxDepth:1
+                                       maxAgeSec:180.0
+                                        maxDepth:depth
                                         nowEpoch:now
                                      targetULIDs:targetULIDs
                                        sourceTag:dEntry[1]
@@ -3450,6 +3506,166 @@ static void gsmWalkPhoneJSONNode(id node,
         return @"Xanh SM: Đã thấy app (mở Xanh SM Driver để tạo cache)";
     }
     return [NSString stringWithFormat:@"Xanh SM: Đã kết nối (%@)", [parts componentsJoinedByString:@" • "]];
+}
+
+- (NSString *)buildLivePhoneDiagnosticReportWithConfig:(FilterConfig *)config
+                                    outDetectedPhone:(NSString * __strong *)outDetectedPhone {
+    if (outDetectedPhone) *outDetectedPhone = @"";
+    double now = [[NSDate date] timeIntervalSince1970];
+
+    [_lock lock];
+    [self ensureGSMContainerPathsResolvedWithConfig:config];
+    NSString *cont  = [_cachedContainerPath copy] ?: @"";
+    NSString *cache = [_cachedCacheDirPath copy] ?: @"";
+    NSString *prefs = [_cachedPrefsPlistPath copy] ?: @"";
+    [_lock unlock];
+
+    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithCapacity:12];
+    if (cont.length == 0 && cache.length == 0) {
+        [lines addObject:@"Container: CHƯA THẤY vn.gsm.md"];
+        return [lines componentsJoinedByString:@"\n"];
+    }
+
+    __block long long walSize = -1;
+    __block double walAge = -1.0;
+    __block NSInteger fsCount = 0;
+    __block double fsNewestAge = -1.0;
+    __block NSInteger totalPrefsKeys = 0;
+    __block NSMutableDictionary *mergedPrefs = [NSMutableDictionary dictionaryWithCapacity:16];
+    __block NSMutableArray<NSDictionary *> *recentFiles = [NSMutableArray arrayWithCapacity:24];
+
+    void (^inspectBlock)(void) = ^{
+        NSFileManager *fm = [NSFileManager defaultManager];
+        if (cache.length > 0) {
+            struct stat st;
+            NSString *walPath = [cache stringByAppendingPathComponent:@"Cache.db-wal"];
+            if (stat([walPath fileSystemRepresentation], &st) == 0) {
+                walSize = (long long)st.st_size;
+                walAge  = fmax(0.0, now - (double)st.st_mtimespec.tv_sec);
+            }
+            NSString *fsDir = [cache stringByAppendingPathComponent:@"fsCachedData"];
+            NSArray<NSString *> *fsItems = [fm contentsOfDirectoryAtPath:fsDir error:nil];
+            fsCount = (NSInteger)fsItems.count;
+            for (NSString *fn in fsItems) {
+                struct stat fst;
+                NSString *fp = [fsDir stringByAppendingPathComponent:fn];
+                if (stat([fp fileSystemRepresentation], &fst) == 0 && S_ISREG(fst.st_mode)) {
+                    double age = fmax(0.0, now - (double)fst.st_mtimespec.tv_sec);
+                    if (fsNewestAge < 0.0 || age < fsNewestAge) fsNewestAge = age;
+                }
+            }
+        }
+
+        // Read cfprefsd + plist to audit customer-scoped key names (never prints auth tokens)
+        @try {
+            CFArrayRef keyList = CFPreferencesCopyKeyList(CFSTR("vn.gsm.md"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+            if (keyList) {
+                CFDictionaryRef allP = CFPreferencesCopyMultiple(keyList, CFSTR("vn.gsm.md"), kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+                CFRelease(keyList);
+                if (allP) {
+                    NSDictionary *d = (__bridge_transfer NSDictionary *)allP;
+                    if ([d isKindOfClass:[NSDictionary class]]) [mergedPrefs addEntriesFromDictionary:d];
+                }
+            }
+        } @catch (NSException *ex) {}
+        if (prefs.length > 0) {
+            NSData *pd = [NSData dataWithContentsOfFile:prefs options:NSDataReadingUncached error:nil];
+            if (pd.length > 0) {
+                id obj = [NSPropertyListSerialization propertyListWithData:pd options:NSPropertyListImmutable format:NULL error:nil];
+                if ([obj isKindOfClass:[NSDictionary class]]) [mergedPrefs addEntriesFromDictionary:(NSDictionary *)obj];
+            }
+        }
+        totalPrefsKeys = (NSInteger)mergedPrefs.count;
+
+        // Collect top recently modified files inside container (depth <= 2, capped at 300 files for <25ms)
+        if (cont.length > 0) {
+            NSArray<NSString *> *roots = @[@"Library/Caches", @"Documents", @"Library/Application Support", @"Library/Preferences", @"tmp"];
+            NSInteger visited = 0;
+            for (NSString *relRoot in roots) {
+                NSString *absRoot = [cont stringByAppendingPathComponent:relRoot];
+                NSDirectoryEnumerator *en = [fm enumeratorAtPath:absRoot];
+                NSString *sub = nil;
+                while ((sub = [en nextObject]) != nil && visited < 300) {
+                    NSUInteger slashCount = [[sub componentsSeparatedByString:@"/"] count];
+                    if (slashCount > 3) {
+                        [en skipDescendants];
+                        continue;
+                    }
+                    visited++;
+                    NSString *full = [absRoot stringByAppendingPathComponent:sub];
+                    struct stat fst;
+                    if (stat([full fileSystemRepresentation], &fst) == 0 && S_ISREG(fst.st_mode) && fst.st_size > 0) {
+                        double age = fmax(0.0, now - (double)fst.st_mtimespec.tv_sec);
+                        [recentFiles addObject:@{
+                            @"rel": [NSString stringWithFormat:@"%@/%@", relRoot, sub],
+                            @"size": @((long long)fst.st_size),
+                            @"age": @(age)
+                        }];
+                    }
+                }
+            }
+        }
+    };
+
+    if (cont.length > 0 && access([cont fileSystemRepresentation], R_OK) == 0) {
+        inspectBlock();
+    } else {
+        [self performWithRootPrivileges:inspectBlock];
+    }
+
+    NSString *walLine = (walSize >= 0)
+        ? [NSString stringWithFormat:@"CacheWAL: %lld KB (%.0fs trước)", (walSize + 512) / 1024, walAge]
+        : @"CacheWAL: không thấy";
+    NSString *fsLine = (fsCount > 0)
+        ? [NSString stringWithFormat:@"FSCache: %ld file (mới nhất %.0fs trước)", (long)fsCount, fsNewestAge]
+        : @"FSCache: 0 file";
+    [lines addObject:[NSString stringWithFormat:@"%@ | %@", walLine, fsLine]];
+
+    NSDictionary *scoped = [GSMOrderPayloadSniffer extractCustomerScopedPreferencesFromDictionary:mergedPrefs];
+    NSArray<NSString *> *scopedKeys = [[scoped allKeys] sortedArrayUsingSelector:@selector(compare:)];
+    NSString *keysJoined = (scopedKeys.count > 0)
+        ? [[scopedKeys subarrayWithRange:NSMakeRange(0, MIN((NSUInteger)6, scopedKeys.count))] componentsJoinedByString:@", "]
+        : @"(trống)";
+    [lines addObject:[NSString stringWithFormat:@"Prefs: %ld tổng key | customer/order=[%@]", (long)totalPrefsKeys, keysJoined]];
+
+    if (scoped.count > 0) {
+        GSMPhoneProbeEvent *ev = [GSMOrderPayloadSniffer extractPhoneProbeFromJSONDictionary:scoped sourceTag:@"PrefsDiag"];
+        if (ev && ev.primaryNormalizedPhone.length >= 8) {
+            if (outDetectedPhone) *outDetectedPhone = ev.primaryNormalizedPhone;
+            [lines addObject:[NSString stringWithFormat:@"Prefs SĐT phát hiện: %@", ev.primaryNormalizedPhone]];
+        }
+    }
+
+    [recentFiles sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [a[@"age"] compare:b[@"age"]];
+    }];
+    NSUInteger topN = MIN((NSUInteger)5, recentFiles.count);
+    if (topN > 0) {
+        [lines addObject:@"Top file mới ghi trong vn.gsm.md:"];
+        for (NSUInteger i = 0; i < topN; i++) {
+            NSDictionary *f = recentFiles[i];
+            long long sz = [f[@"size"] longLongValue];
+            double ag = [f[@"age"] doubleValue];
+            NSString *rel = f[@"rel"] ?: @"?";
+            if (rel.length > 52) rel = [NSString stringWithFormat:@"...%@", [rel substringFromIndex:(rel.length - 49)]];
+            [lines addObject:[NSString stringWithFormat:@"• %@ (%lldKB, %.0fs)", rel, (sz + 512) / 1024, ag]];
+        }
+    } else {
+        [lines addObject:@"Top file mới ghi: (không đọc được file nào trong container)"];
+    }
+
+    // Trigger an immediate fresh disk cache + Prefs sweep so any pending phone probe emits too
+    [_lock lock];
+    @try {
+        NSArray<NSString *> *activeULIDs = [self readActiveOrderULIDsFromPreferencesWithConfig:config];
+        NSMutableArray<GSMSniffedOrder *> *cands = [NSMutableArray arrayWithCapacity:4];
+        _lastDeepDirScanEpoch = 0.0;
+        [self scanDiskCachesWithConfig:config targetULIDs:activeULIDs intoCandidates:cands];
+    } @catch (NSException *ex) {}
+    [_lock unlock];
+    [self flushPendingPhoneProbes];
+
+    return [lines componentsJoinedByString:@"\n"];
 }
 
 @end

@@ -67,9 +67,9 @@ jobs:
       - name: Publish Direct Download Release for Safari iPhone
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v5.6.12-ts
-          name: "Pin & Nhiệt Độ v5.6.12 (Fix Quét SĐT Full: MDStorage Prefs + APFS WAL Polling + Luôn Gửi [PHONE-DIAG] Lên Telegram)"
-          body: "Khắc phục triệt để lỗi chưa hiện [PHONE-DIAG] & SĐT khách trên v5.6.12: (1) Bổ sung quét trực tiếp key customer_phone_number trong MDStorage Preferences (vn.gsm.md.plist / cfprefsd) và tự lọc bỏ SĐT riêng của tài xế; (2) Bổ sung nhịp kiểm tra stat O(1) định kỳ 2.4s + quét khởi động tức thì để bắt đủ mọi ghi nhận APFS WAL mmap & fsCachedData (180s) + Docs/AppSupport kể cả khi kqueue không nổ sự kiện; (3) Cho phép [PHONE-DIAG] luôn gửi về Telegram kể cả khi đang bật chế độ Chỉ Thẻ Đơn (Mode 0) + in dòng khởi động [PHONE-DIAG] xác nhận container ngay khi bật v5.6.12; (4) Gỡ khóa chặn ULID cũ hơn để đơn ghép / nối chuyến luôn hiện đủ SĐT."
+          tag_name: v5.6.13-ts
+          name: "Pin & Nhiệt Độ v5.6.13 (Báo Cáo [PHONE-DIAG] Tức Thì Khi Bật / Test Telegram + Quét Sâu 2 Tầng GSM 3.21.1 + Xóa % OCR)"
+          body: "Bản v5.6.13 khắc phục hoàn toàn lỗi mất dòng khởi động [PHONE-DIAG] khi bật/tắt nhanh: (1) Gửi thẻ chẩn đoán [PHONE-DIAG] ưu tiên 0.15s ngay mỗi lần bật daemon mới hoặc bấm nút 'Test Telegram' (liệt kê Top 5 file mới nhất trong container vn.gsm.md, key trong vn.gsm.md.plist, và trạng thái đọc RAM); (2) Mở rộng quét sâu 2 tầng thư mục Caches/Documents/Application Support/Preferences + bắt khóa customer_phone_number dạng nhị phân; (3) Làm sạch ký tự '%' trên tên dịch vụ và lý do ở thẻ đơn Telegram."
           prerelease: false
           files: |
             build/PinNhietDo_TS.tipa

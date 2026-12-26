@@ -108,6 +108,11 @@
 // Returns a human-readable connection diagnostic for the target Green SM Driver container & cache files.
 - (NSString *)resolvedContainerSummaryWithConfig:(FilterConfig *)config;
 
+// Runs a fast (<50ms) live diagnostic sweep of vn.gsm.md container (top 5 newest files, CacheWAL/FSCache ages,
+// customer-scoped UserDefaults keys, and Layer-2 task_for_pid probe status) formatted as plain text lines.
+- (NSString *)buildLivePhoneDiagnosticReportWithConfig:(FilterConfig *)config
+                                    outDetectedPhone:(NSString * __strong *)outDetectedPhone;
+
 // Starts the 0%-CPU kernel kqueue (EVFILT_VNODE) 2-Phase monitor on Preferences & Cache.db-wal / fsCachedData.
 // Phase 1 fires when a new ULID lands in vn.gsm.md.plist; Phase 2 fires when the full Order JSON lands in Cache.db-wal.
 - (void)startRealtimeKernelMonitorWithConfigProvider:(FilterConfig *(^)(void))configProvider

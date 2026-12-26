@@ -1631,7 +1631,7 @@ static int runWorkerMain(void) {
         writeStringUnprotectedAtomically(myPidStr, kDaemonPidPath);
 
         dispatch_queue_t bgQ = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0);
-        int reloadTok = 0, stopTok = 0, skipTok = 0, resetCntTok = 0, syncARTok = 0, diagTok = 0, mapRelayTok = 0;
+        int reloadTok = 0, stopTok = 0, skipTok = 0, resetCntTok = 0, syncARTok = 0, diagTok = 0, mapRelayTok = 0, phoneDiagTok = 0;
 
         notify_register_dispatch(kNotifyReloadConfig,  &reloadTok,   bgQ, ^(int t) { gNeedsReload = YES; triggerRealtimeOrderAmbushWakeup(0.0); });
         notify_register_dispatch(kNotifyStopDaemon,    &stopTok,     bgQ, ^(int t) { gShouldExit = YES; triggerRealtimeOrderAmbushWakeup(0.0); });
@@ -1639,6 +1639,21 @@ static int runWorkerMain(void) {
         notify_register_dispatch(kNotifyResetCounters, &resetCntTok, bgQ, ^(int t) { gResetCntRequested = YES; triggerRealtimeOrderAmbushWakeup(0.0); });
         notify_register_dispatch(kNotifySyncARStats,   &syncARTok,   bgQ, ^(int t) { gSyncARStatsRequested = YES; triggerRealtimeOrderAmbushWakeup(0.0); });
         notify_register_dispatch(kNotifyDiagCapture,   &diagTok,     bgQ, ^(int t) { gDiagRequested = YES; triggerRealtimeOrderAmbushWakeup(0.0); });
+        notify_register_dispatch(kNotifyPhoneDiag,     &phoneDiagTok, bgQ, ^(int t) {
+            FilterConfig *curCfg = [FilterConfig loadFromDisk];
+            [[TelegramLogRelay sharedRelay] updateWithConfig:curCfg];
+            NSString *detPhone = @"";
+            NSString *rep = [[GSMOrderPayloadSniffer sharedSniffer] buildLivePhoneDiagnosticReportWithConfig:curCfg outDetectedPhone:&detPhone];
+            NSMutableString *html = [NSMutableString stringWithCapacity:512];
+            [html appendFormat:@"🔍 <b>[PHONE-DIAG] Quét Trực Tiếp v%@</b>\n<pre>%@</pre>",
+             kCurrentDaemonVersion,
+             [TelegramLogRelay escapeHTML:rep ?: @"(trống)"]];
+            if (detPhone.length >= 8) {
+                [html appendFormat:@"\n📞 SĐT khách: %@", [TelegramLogRelay escapeHTML:detPhone]];
+            }
+            [[TelegramLogRelay sharedRelay] enqueuePhoneContactCardHTML:html];
+            [[TelegramLogRelay sharedRelay] flushNow];
+        });
         notify_register_dispatch(kNotifySendMapRelay,  &mapRelayTok, bgQ, ^(int t) {
             processPendingMapRelayQueueIfAny(nil);
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.8 * NSEC_PER_SEC)), bgQ, ^{
@@ -1658,9 +1673,11 @@ static int runWorkerMain(void) {
 
         RuntimeDaemonState *state = [RuntimeDaemonState loadState];
         double bootEpoch          = [[NSDate date] timeIntervalSince1970];
+        double prevHeartbeatEpoch = state.workerHeartbeatEpoch;
         NSString *myLiveBinPath   = resolveLiveAppPindBinaryPath() ?: @"";
         BOOL hadPreviousVersion   = [state.daemonVersion isEqualToString:kCurrentDaemonVersion] &&
                                     (myLiveBinPath.length == 0 || [state.daemonBinaryPath isEqualToString:myLiveBinPath]);
+        BOOL isFreshUserStart     = (!hadPreviousVersion || prevHeartbeatEpoch <= 1.0);
 
         state.daemonVersion        = kCurrentDaemonVersion;
         if (myLiveBinPath.length > 0) {
@@ -1856,7 +1873,6 @@ static int runWorkerMain(void) {
         if (!hadPreviousVersion) {
             CIImage *probeImg = [engine captureScreenCIImage];
             BOOL screenOk = (probeImg != nil && engine.lastCaptureHadPixels);
-            NSString *contDiag = [[GSMOrderPayloadSniffer sharedSniffer] resolvedContainerSummaryWithConfig:config] ?: @"?";
             appendDaemonLog(@"pind v%@ Siêu Nhẹ RAM%@ + Snipe kqueue + Bắn Map + DB 3 Sàn (%ld quán + %ld ghim) chạy (WD:%d WK:%d, Quét:%@)",
                             kCurrentDaemonVersion,
                             lowRAMMode ? @" (2GB)" : @"",
@@ -1864,8 +1880,27 @@ static int runWorkerMain(void) {
                             (long)foodEngine.loadedStreetPinCount,
                             getRunningWatchdogPID(), myPid,
                             screenOk ? @"OK" : @"LỖI");
-            appendDaemonLog(@"[PHONE-DIAG] Sẵn sàng quét Cache + Prefs (v%@) | %@", kCurrentDaemonVersion, contDiag);
             notify_post(kNotifyStatsUpdated);
+        }
+
+        if (isFreshUserStart) {
+            // v5.6.13: Always push an instant priority [PHONE-DIAG] startup card (0.15s queue, bypasses 6s batch timer)
+            // on fresh install OR Master OFF->ON toggle so user sees exact container/CacheWAL/Prefs status right away.
+            FilterConfig *bootCfgCopy = config;
+            dispatch_async(bgQ, ^{
+                NSString *detPhone = @"";
+                NSString *rep = [[GSMOrderPayloadSniffer sharedSniffer] buildLivePhoneDiagnosticReportWithConfig:bootCfgCopy outDetectedPhone:&detPhone];
+                appendDaemonLog(@"[PHONE-DIAG] Khởi động v%@ | %@", kCurrentDaemonVersion, [rep stringByReplacingOccurrencesOfString:@"\n" withString:@" || "]);
+                NSMutableString *html = [NSMutableString stringWithCapacity:512];
+                [html appendFormat:@"📡 <b>[PHONE-DIAG] Khởi Động v%@</b>\n<pre>%@</pre>",
+                 kCurrentDaemonVersion,
+                 [TelegramLogRelay escapeHTML:rep ?: @"(trống)"]];
+                if (detPhone.length >= 8) {
+                    [html appendFormat:@"\n📞 SĐT khách: %@", [TelegramLogRelay escapeHTML:detPhone]];
+                }
+                [[TelegramLogRelay sharedRelay] enqueuePhoneContactCardHTML:html];
+                [[TelegramLogRelay sharedRelay] flushNow];
+            });
         }
 
         BOOL inActiveTripSession = NO;

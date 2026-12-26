@@ -7,7 +7,7 @@
 #ifdef MAP_RELAY_STANDALONE
 #define kAppBundleID            @"com.vn.utility.maprelay"
 #define kAppBundleFolderName    @"BanMapXanh.app"
-#define kCurrentDaemonVersion   @"5.6.12"
+#define kCurrentDaemonVersion   @"5.6.13"
 #define kConfigPlistPath        @"/var/mobile/Library/Preferences/com.vn.utility.maprelay.plist"
 #define kRuntimeStatePath       @"/var/mobile/Library/Preferences/com.vn.utility.maprelay.state.plist"
 #define kMapRelayQueuePath      @"/var/mobile/Library/Preferences/com.vn.utility.maprelay.maprelay.plist"
@@ -27,10 +27,11 @@
 #define kNotifyDiagCapture      "com.vn.utility.maprelay.diag"
 #define kNotifySendMapRelay     "com.vn.utility.maprelay.maprelay"
 #define kNotifySyncARStats      "com.vn.utility.maprelay.syncar"
+#define kNotifyPhoneDiag        "com.vn.utility.maprelay.phonediag"
 #else
 #define kAppBundleID            @"com.vn.utility.batterycheck"
 #define kAppBundleFolderName    @"PinNhietDo.app"
-#define kCurrentDaemonVersion   @"5.6.12"
+#define kCurrentDaemonVersion   @"5.6.13"
 #define kConfigPlistPath        @"/var/mobile/Library/Preferences/com.vn.utility.batterycheck.plist"
 #define kRuntimeStatePath       @"/var/mobile/Library/Preferences/com.vn.utility.batterycheck.state.plist"
 #define kMapRelayQueuePath      @"/var/mobile/Library/Preferences/com.vn.utility.batterycheck.maprelay.plist"
@@ -50,6 +51,7 @@
 #define kNotifyDiagCapture      "com.vn.utility.batterycheck.diag"
 #define kNotifySendMapRelay     "com.vn.utility.batterycheck.maprelay"
 #define kNotifySyncARStats      "com.vn.utility.batterycheck.syncar"
+#define kNotifyPhoneDiag        "com.vn.utility.batterycheck.phonediag"
 #endif
 
 #define kMapRelayViewerBaseURL  @"https://lewe2k6.github.io/vfauto/map.html"

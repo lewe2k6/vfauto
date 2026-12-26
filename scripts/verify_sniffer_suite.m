@@ -465,10 +465,10 @@ int main(int argc, const char *argv[]) {
                     elapsedOfflineMs);
 
         // ---------------------------------------------------------------------
-        // TEST 11: v5.6.12 Regression Guards — Food Pause 'NGHỈ 120s' & Active Trip 'TRONG CUỐC' Pill Rendering
+        // TEST 11: v5.6.13 Regression Guards — Food Pause 'NGHỈ 120s' & Active Trip 'TRONG CUỐC' Pill Rendering
         // ---------------------------------------------------------------------
-        ASSERT_TRUE([kCurrentDaemonVersion isEqualToString:@"5.6.12"],
-                    "kCurrentDaemonVersion must be 5.6.12 (got %s)", [kCurrentDaemonVersion UTF8String]);
+        ASSERT_TRUE([kCurrentDaemonVersion isEqualToString:@"5.6.13"],
+                    "kCurrentDaemonVersion must be 5.6.13 (got %s)", [kCurrentDaemonVersion UTF8String]);
         CGImageRef imgPause = [StealthStatusPillHUD createPillBitmapWithText:@"NGHỈ 120s"
                                                                    isCompact:YES
                                                                        bgRed:0.15 bgGreen:0.10 bgBlue:0.03 bgAlpha:0.91
@@ -2278,6 +2278,34 @@ int main(int argc, const char *argv[]) {
         NSDictionary *emptyScoped = [GSMOrderPayloadSniffer extractCustomerScopedPreferencesFromDictionary:driverOnlyPrefs];
         ASSERT_TRUE(emptyScoped.count == 0,
                     "30C: Driver-only Prefs must produce empty scoped dict (got %lu keys)", (unsigned long)emptyScoped.count);
+
+        // 30D: Order Card HTML must strip leading '%' OCR noise on service & reason fields
+        NSString *pctCard = [TelegramLogRelay formatOrderCardHTMLFromRecord:@{
+            @"action": @"ACCEPT",
+            @"service": @"% Green Express Instant",
+            @"origFare": @57000,
+            @"reason": @"% Green Express Instant (57000đ) -> NHẬN CHUYẾN"
+        }];
+        ASSERT_TRUE([pctCard containsString:@"<b>Green Express Instant</b>"] &&
+                    ![pctCard containsString:@"% Green Express"],
+                    "30D: formatOrderCardHTMLFromRecord must strip leading '%% ' from service & reason");
+
+        // 30E: Raw binary plist/SQLite buffer containing customer_phone_number must emit RawBin phone probe
+        GSMOrderPayloadSniffer *binSniff = [[GSMOrderPayloadSniffer alloc] init];
+        NSMutableArray<NSString *> *binPhones = [NSMutableArray array];
+        [binSniff setPhoneProbeHandler:^(GSMPhoneProbeEvent *ev) {
+            if (ev.primaryNormalizedPhone.length > 0) [binPhones addObject:ev.primaryNormalizedPhone];
+        }];
+        NSString *binPath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"test_rawbin_phone_v5613.plist"];
+        NSString *binPayload = @"bplist00\x01\x02customer_phone_number\x5c\x0b+84976543210\x03\x01\x02padding_padding_padding_padding_padding_padding_padding";
+        [binPayload writeToFile:binPath atomically:YES encoding:NSISOLatin1StringEncoding error:nil];
+        NSMutableArray<GSMSniffedOrder *> *binCands = [NSMutableArray array];
+        [binSniff scanFileTailAtPath:binPath maxAgeSec:60.0 nowEpoch:[[NSDate date] timeIntervalSince1970] targetULIDs:@[] sourceTag:@"PrefsDir" intoCandidates:binCands];
+        [binSniff flushPendingPhoneProbes];
+        [[NSFileManager defaultManager] removeItemAtPath:binPath error:nil];
+        ASSERT_TRUE(binPhones.count == 1 && [binPhones.firstObject isEqualToString:@"0976543210"],
+                    "30E: Raw binary customer_phone_number must normalize to 0976543210 (got %lu: %s)",
+                    (unsigned long)binPhones.count, [binPhones.firstObject ?: @"" UTF8String]);
 
         printf("==> Verification Suite Complete: %d passed, %d failed.\n", gPasses, gFailures);
         return (gFailures == 0) ? 0 : 1;

@@ -2346,9 +2346,13 @@
 }
 
 - (void)testTelegramTapped {
-    NSString *html = [NSString stringWithFormat:@"✅ <b>PinNhietDo v%@</b> kết nối Telegram thành công!\nChế độ: <b>%@</b> • Pacing >= 3.5s/tin (0%% rate limit).",
+    RuntimeDaemonState *st = [RuntimeDaemonState loadState];
+    NSString *liveVer = (st.daemonVersion.length > 0) ? st.daemonVersion : @"(chưa chạy)";
+    NSString *html = [NSString stringWithFormat:@"✅ <b>PinNhietDo App v%@</b> (Daemon đang chạy: <b>v%@</b>) kết nối Telegram thành công!\nChế độ: <b>%@</b> • Đang kích quét [PHONE-DIAG] trực tiếp từ container Xanh SM...",
                       kCurrentDaemonVersion,
+                      liveVer,
                       (_cfg.telegramLogMode == 0 ? @"Chỉ Thẻ Đơn" : @"Full Mọi Thứ (Gom 6s)")];
+    notify_post(kNotifyPhoneDiag);
     [[TelegramLogRelay sharedRelay] sendOneShotHTML:html config:_cfg completion:^(BOOL ok, NSString *detail) {
         dispatch_async(dispatch_get_main_queue(), ^{
             UIAlertController *res = [UIAlertController alertControllerWithTitle:(ok ? @"Test Thành Công!" : @"Test Thất Bại")
