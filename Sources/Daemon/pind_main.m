@@ -1725,6 +1725,7 @@ static int runWorkerMain(void) {
         NSMutableSet<NSString *> *sentBarkPhoneSet = [NSMutableSet setWithCapacity:32];
         NSMutableArray<NSString *> *sentBarkPhoneLRU = [NSMutableArray arrayWithCapacity:32];
         __block NSString *latestAcceptedOrderIdForPhone = @"";
+        __block NSString *newestPhoneOrderIdSeen = @"";
 
         [[GSMOrderPayloadSniffer sharedSniffer] setPhoneProbeHandler:^(GSMPhoneProbeEvent *ev) {
             if (!ev) return;
@@ -1768,7 +1769,24 @@ static int runWorkerMain(void) {
 
             [phoneBarkLock lock];
             BOOL matchesAcceptedId = (ev.orderId.length == 26 && [latestAcceptedOrderIdForPhone isEqualToString:ev.orderId]);
+            BOOL isOlderThanNewest = NO;
+            if (ev.orderId.length == 26) {
+                if (newestPhoneOrderIdSeen.length == 26 && [ev.orderId compare:newestPhoneOrderIdSeen] == NSOrderedAscending) {
+                    isOlderThanNewest = YES;
+                } else if (newestPhoneOrderIdSeen.length == 0 || [ev.orderId compare:newestPhoneOrderIdSeen] == NSOrderedDescending) {
+                    newestPhoneOrderIdSeen = [ev.orderId copy];
+                }
+            }
             [phoneBarkLock unlock];
+
+            // Guard against stale historical IN_PROCESS records sitting in Cache.db-wal from hours earlier
+            if (ev.orderId.length == 26 && !matchesAcceptedId) {
+                double ulidEpoch = [GSMOrderPayloadSniffer decodeULIDTimestampEpoch:ev.orderId];
+                double nowWall   = [[NSDate date] timeIntervalSince1970];
+                if ((ulidEpoch > 0.0 && (nowWall - ulidEpoch) > 2700.0) || isOlderThanNewest) {
+                    return;
+                }
+            }
 
             BOOL isActivePostAcceptStatus = ([uStatus isEqualToString:@"IN_PROCESS"] ||
                                              [uStatus isEqualToString:@"IN_PROGRESS"] ||

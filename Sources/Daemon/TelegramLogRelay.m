@@ -202,7 +202,7 @@ static const NSUInteger kTelegramMaxQueueItems  = 600;   // RAM ceiling when off
         [html appendFormat:@"🔵 Giao: %@\n", [self escapeHTML:dAddr]];
     }
     if (notes.length > 0) {
-        NSString *trimNotes = (notes.length > 220) ? [[notes substringToIndex:220] stringByAppendingString:@"..."] : notes;
+        NSString *trimNotes = (notes.length > 220) ? [[self safeTruncateString:notes maxLength:220] stringByAppendingString:@"..."] : notes;
         [html appendFormat:@"📝 Ghi chú: <i>%@</i>\n", [self escapeHTML:trimNotes]];
     }
     if (partner.length > 0) {
@@ -218,6 +218,13 @@ static const NSUInteger kTelegramMaxQueueItems  = 600;   // RAM ceiling when off
     return [html copy];
 }
 
++ (NSString *)safeTruncateString:(NSString *)raw maxLength:(NSUInteger)maxLen {
+    if (!raw || raw.length <= maxLen || maxLen == 0) return raw ?: @"";
+    NSRange comp = [raw rangeOfComposedCharacterSequenceAtIndex:maxLen];
+    NSUInteger cut = (comp.location < maxLen && NSMaxRange(comp) > maxLen) ? comp.location : maxLen;
+    return [raw substringToIndex:cut];
+}
+
 + (NSArray<NSString *> *)buildBatchedPreHTMLChunksFromLines:(NSArray<NSString *> *)lines
                                                maxChunkChars:(NSUInteger)maxChars {
     if (!lines || lines.count == 0) return @[];
@@ -228,10 +235,25 @@ static const NSUInteger kTelegramMaxQueueItems  = 600;   // RAM ceiling when off
     NSMutableString *cur = [NSMutableString string];
 
     for (NSString *rawLine in lines) {
-        NSString *esc = [self escapeHTML:rawLine ?: @""];
+        NSString *lineSrc = rawLine ?: @"";
+        NSString *esc = [self escapeHTML:lineSrc];
         if (esc.length == 0) continue;
         if (esc.length > innerLimit) {
-            esc = [[esc substringToIndex:(innerLimit - 3)] stringByAppendingString:@"..."];
+            NSString *trimmed = [self safeTruncateString:lineSrc maxLength:(innerLimit > 6 ? innerLimit - 6 : innerLimit)];
+            esc = [self escapeHTML:trimmed];
+            if (esc.length > (innerLimit - 3)) {
+                NSUInteger cut = innerLimit - 3;
+                NSRange comp = [esc rangeOfComposedCharacterSequenceAtIndex:cut];
+                if (comp.location < cut && NSMaxRange(comp) > cut) cut = comp.location;
+                // Avoid cutting inside an HTML entity (&amp; / &lt; / &gt;)
+                NSRange amp = [esc rangeOfString:@"&" options:NSBackwardsSearch range:NSMakeRange(0, cut)];
+                if (amp.location != NSNotFound && (cut - amp.location) <= 5) {
+                    NSRange semi = [esc rangeOfString:@";" options:0 range:NSMakeRange(amp.location, cut - amp.location)];
+                    if (semi.location == NSNotFound) cut = amp.location;
+                }
+                esc = [esc substringToIndex:cut];
+            }
+            esc = [esc stringByAppendingString:@"..."];
         }
         NSUInteger addLen = (cur.length > 0 ? 1 : 0) + esc.length;
         if (cur.length > 0 && (cur.length + addLen) > innerLimit) {
@@ -395,6 +417,18 @@ static const NSUInteger kTelegramMaxQueueItems  = 600;   // RAM ceiling when off
             dispatch_async(self->_queue, ^{
                 self->_inFlight = NO;
                 if (!ok && retryAfter > 0.0) {
+                    NSRange insertRange = NSMakeRange(0, batch.count);
+                    NSIndexSet *idxSet = [NSIndexSet indexSetWithIndexesInRange:insertRange];
+                    [self->_pendingSystemLines insertObjects:batch atIndexes:idxSet];
+                    for (NSString *ln in batch) {
+                        self->_pendingSystemBytes += [ln lengthOfBytesUsingEncoding:NSUTF8StringEncoding] + 1;
+                    }
+                    while (self->_pendingSystemLines.count > kTelegramMaxQueueItems) {
+                        NSString *dropped = self->_pendingSystemLines.firstObject;
+                        NSUInteger dBytes = [dropped lengthOfBytesUsingEncoding:NSUTF8StringEncoding] + 1;
+                        self->_pendingSystemBytes = (self->_pendingSystemBytes > dBytes) ? (self->_pendingSystemBytes - dBytes) : 0;
+                        [self->_pendingSystemLines removeObjectAtIndex:0];
+                    }
                     self->_backoffUntilEpoch = [[NSDate date] timeIntervalSince1970] + retryAfter + 1.0;
                     [self schedulePumpLockedAfter:(retryAfter + 1.0)];
                 } else {
@@ -408,13 +442,13 @@ static const NSUInteger kTelegramMaxQueueItems  = 600;   // RAM ceiling when off
     // Priority 3: Regular Batched System Log (< 12 KB) -> take 1 HTML <pre> chunk <= 3600 chars
     if (_pendingSystemLines.count > 0) {
         NSArray<NSString *> *allChunks = [TelegramLogRelay buildBatchedPreHTMLChunksFromLines:_pendingSystemLines maxChunkChars:kTelegramMaxChunkChars];
-        // Pop only the lines that fit in the first chunk; simpler & atomic: pop all if 1 chunk, else split cleanly
         NSString *firstChunk = allChunks.firstObject ?: @"";
+        NSArray<NSString *> *sentLines = nil;
         if (allChunks.count <= 1) {
+            sentLines = [_pendingSystemLines copy];
             [_pendingSystemLines removeAllObjects];
             _pendingSystemBytes = 0;
         } else {
-            // Re-pack remaining chunks into _pendingOrderCards? Keep in _pendingSystemLines by taking prefix lines cleanly
             NSMutableArray<NSString *> *taken = [NSMutableArray array];
             NSUInteger accChars = 0;
             while (_pendingSystemLines.count > 0) {
@@ -428,6 +462,7 @@ static const NSUInteger kTelegramMaxQueueItems  = 600;   // RAM ceiling when off
                 _pendingSystemBytes = (_pendingSystemBytes > lb) ? (_pendingSystemBytes - lb) : 0;
                 [_pendingSystemLines removeObjectAtIndex:0];
             }
+            sentLines = [taken copy];
             firstChunk = [TelegramLogRelay buildBatchedPreHTMLChunksFromLines:taken maxChunkChars:kTelegramMaxChunkChars].firstObject ?: firstChunk;
         }
 
@@ -437,6 +472,19 @@ static const NSUInteger kTelegramMaxQueueItems  = 600;   // RAM ceiling when off
             dispatch_async(self->_queue, ^{
                 self->_inFlight = NO;
                 if (!ok && retryAfter > 0.0) {
+                    if (sentLines.count > 0) {
+                        NSIndexSet *idxSet = [NSIndexSet indexSetWithIndexesInRange:NSMakeRange(0, sentLines.count)];
+                        [self->_pendingSystemLines insertObjects:sentLines atIndexes:idxSet];
+                        for (NSString *ln in sentLines) {
+                            self->_pendingSystemBytes += [ln lengthOfBytesUsingEncoding:NSUTF8StringEncoding] + 1;
+                        }
+                        while (self->_pendingSystemLines.count > kTelegramMaxQueueItems) {
+                            NSString *dropped = self->_pendingSystemLines.firstObject;
+                            NSUInteger dBytes = [dropped lengthOfBytesUsingEncoding:NSUTF8StringEncoding] + 1;
+                            self->_pendingSystemBytes = (self->_pendingSystemBytes > dBytes) ? (self->_pendingSystemBytes - dBytes) : 0;
+                            [self->_pendingSystemLines removeObjectAtIndex:0];
+                        }
+                    }
                     self->_backoffUntilEpoch = [[NSDate date] timeIntervalSince1970] + retryAfter + 1.0;
                     [self schedulePumpLockedAfter:(retryAfter + 1.0)];
                 } else {
@@ -519,7 +567,7 @@ static const NSUInteger kTelegramMaxQueueItems  = 600;   // RAM ceiling when off
 
     appendField(@"chat_id", chatId);
     if (caption.length > 0) {
-        NSString *safeCap = (caption.length > 980) ? [[caption substringToIndex:980] stringByAppendingString:@"..."] : caption;
+        NSString *safeCap = (caption.length > 980) ? [[TelegramLogRelay safeTruncateString:caption maxLength:980] stringByAppendingString:@"..."] : caption;
         appendField(@"caption", safeCap);
     }
 

@@ -466,10 +466,10 @@ int main(int argc, const char *argv[]) {
                     elapsedOfflineMs);
 
         // ---------------------------------------------------------------------
-        // TEST 11: v5.6.8 Regression Guards — Food Pause 'NGHỈ 120s' & Active Trip 'TRONG CUỐC' Pill Rendering
+        // TEST 11: v5.6.9 Regression Guards — Food Pause 'NGHỈ 120s' & Active Trip 'TRONG CUỐC' Pill Rendering
         // ---------------------------------------------------------------------
-        ASSERT_TRUE([kCurrentDaemonVersion isEqualToString:@"5.6.8"],
-                    "kCurrentDaemonVersion must be 5.6.8 (got %s)", [kCurrentDaemonVersion UTF8String]);
+        ASSERT_TRUE([kCurrentDaemonVersion isEqualToString:@"5.6.9"],
+                    "kCurrentDaemonVersion must be 5.6.9 (got %s)", [kCurrentDaemonVersion UTF8String]);
         CGImageRef imgPause = [StealthStatusPillHUD createPillBitmapWithText:@"NGHỈ 120s"
                                                                    isCompact:YES
                                                                        bgRed:0.15 bgGreen:0.10 bgBlue:0.03 bgAlpha:0.91
@@ -2151,6 +2151,17 @@ int main(int argc, const char *argv[]) {
                     [capturedPhones.firstObject.orderId isEqualToString:@"01KZZZZZZZAAABBBCCCDDD28C1"] &&
                     [capturedPhones.firstObject.customerName isEqualToString:@"Chi Lan"],
                     "28C: Pass 1D must extract standalone phone JSON + sibling +84 9-digit normalization cleanly");
+
+        // 28D: TelegramLogRelay HTML entity & UTF-16 emoji safe truncation guard (must NEVER split &amp; / &lt; / emoji surrogate)
+        NSMutableString *longEntityLine = [NSMutableString stringWithCapacity:400];
+        for (int k = 0; k < 55; k++) {
+            [longEntityLine appendString:@"A&B<🚗>"];
+        }
+        NSArray<NSString *> *safeChunks = [TelegramLogRelay buildBatchedPreHTMLChunksFromLines:@[longEntityLine] maxChunkChars:256];
+        NSString *c0 = safeChunks.firstObject ?: @"";
+        ASSERT_TRUE(safeChunks.count == 1 && c0.length <= 256 && [c0 hasPrefix:@"<pre>"] && [c0 hasSuffix:@"...</pre>"] &&
+                    ![c0 containsString:@"&am..."] && ![c0 containsString:@"&a..."] && ![c0 containsString:@"&l..."],
+                    "28D: TelegramLogRelay must safely truncate long lines without breaking HTML entities or UTF-16 emojis");
 
         printf("==> Verification Suite Complete: %d passed, %d failed.\n", gPasses, gFailures);
         return (gFailures == 0) ? 0 : 1;

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'vf-bss-qr-rescue-v13';
+const CACHE_NAME = 'vf-bss-qr-rescue-v14';
 const CORE_ASSETS = [
   './',
   './index.html',

@@ -269,11 +269,17 @@ static int runWorkerLoop(void) {
             [hud updatePillWithText:@"" dotRed:0 dotGreen:0 dotBlue:0 enabled:NO];
             return;
         }
-        if (popupShowingFlag) {
+        BOOL isPop = NO;
+        NSInteger cnt = 0;
+        [orderLock lock];
+        isPop = popupShowingFlag;
+        cnt = state.seenCountToday;
+        [orderLock unlock];
+        if (isPop) {
             [hud updatePillWithText:@"ĐƠN MỚI!" dotRed:1.0 dotGreen:0.65 dotBlue:0.15 enabled:YES];
         } else {
-            NSString *pTxt = (state.seenCountToday > 0)
-                ? [NSString stringWithFormat:@"SOI • %ld", (long)state.seenCountToday]
+            NSString *pTxt = (cnt > 0)
+                ? [NSString stringWithFormat:@"SOI • %ld", (long)cnt]
                 : @"SOI GIÁ";
             [hud updatePillWithText:pTxt dotRed:0.16 dotGreen:0.88 dotBlue:0.58 enabled:YES];
         }
@@ -405,8 +411,10 @@ static int runWorkerLoop(void) {
 
         if (!isGiaGocScreenLocked() && cfg.masterEnabled && cfg.farePopupEnabled) {
             double dur = fmax(1.5, fmin(6.0, cfg.popupDurationSec));
-            uint64_t myGen = ++popupGen;
+            uint64_t myGen = __sync_add_and_fetch(&popupGen, 1);
+            [orderLock lock];
             popupShowingFlag = YES;
+            [orderLock unlock];
             refreshPillBlock();
             [hud showFarePopupWithOrigFare:origFare
                                    payFare:payFare
@@ -419,8 +427,10 @@ static int runWorkerLoop(void) {
                                   position:cfg.popupPosition
                                durationSec:dur];
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((dur + 0.15) * NSEC_PER_SEC)), nQ, ^{
-                if (popupGen == myGen) {
+                if (__sync_fetch_and_add(&popupGen, 0) == myGen) {
+                    [orderLock lock];
                     popupShowingFlag = NO;
+                    [orderLock unlock];
                     refreshPillBlock();
                 }
             });
@@ -468,8 +478,10 @@ static int runWorkerLoop(void) {
             if (gTestPopup) {
                 gTestPopup = 0;
                 double dur = fmax(1.5, fmin(6.0, cfg.popupDurationSec));
-                uint64_t myGen = ++popupGen;
+                uint64_t myGen = __sync_add_and_fetch(&popupGen, 1);
+                [orderLock lock];
                 popupShowingFlag = YES;
+                [orderLock unlock];
                 refreshPillBlock();
                 [hud showFarePopupWithOrigFare:48000
                                        payFare:33000
@@ -482,8 +494,10 @@ static int runWorkerLoop(void) {
                                       position:cfg.popupPosition
                                    durationSec:dur];
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((dur + 0.15) * NSEC_PER_SEC)), nQ, ^{
-                    if (popupGen == myGen) {
+                    if (__sync_fetch_and_add(&popupGen, 0) == myGen) {
+                        [orderLock lock];
                         popupShowingFlag = NO;
+                        [orderLock unlock];
                         refreshPillBlock();
                     }
                 });
@@ -513,15 +527,17 @@ static int runWorkerLoop(void) {
             double now = [[NSDate date] timeIntervalSince1970];
             if ((now - lastHbSave) >= 12.0) {
                 NSString *curYMD = LocalCalendarDateYMDForEpoch(now, nil);
+                NSString *newCont = [sniffer resolvedContainerSummaryWithConfig:buildSnifferConfig()];
+                [orderLock lock];
                 if (![state.trackingDateYMD isEqualToString:curYMD]) {
                     state.seenCountToday = 0;
                     state.trackingDateYMD = curYMD;
                 }
-                NSString *newCont = [sniffer resolvedContainerSummaryWithConfig:buildSnifferConfig()];
                 BOOL contChanged = (newCont.length > 0 && ![newCont isEqualToString:state.containerStatus]);
                 if (newCont.length > 0) state.containerStatus = newCont;
                 state.workerHeartbeatEpoch = now;
                 [state saveStateAndNotify:contChanged];
+                [orderLock unlock];
                 lastHbSave = now;
             }
         }

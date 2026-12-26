@@ -1192,13 +1192,24 @@
         }
       }
 
+      var ntfyBackoffMs = 2000;
+      var ntfyRateLimitedUntil = 0;
+
       function pollRecentMessages(isInitialBoot) {
         if (!activeTopic) return;
+        if (Date.now() < ntfyRateLimitedUntil) return;
         var pollUrl = 'https://ntfy.sh/' + encodeURIComponent(activeTopic) + '/json?poll=1&since=45s';
         fetch(pollUrl, { cache: 'no-store' }).then(function (r) {
+          if (r.status === 429) {
+            ntfyRateLimitedUntil = Date.now() + 60000;
+            ntfyBackoffMs = 60000;
+            setConnState('warn', 'ntfy.sh giới hạn (429) — ưu tiên Bark 0.2s');
+            return '';
+          }
           return r.ok ? r.text() : '';
         }).then(function (txt) {
           if (!txt) return;
+          ntfyBackoffMs = 2000;
           var lines = txt.trim().split('\n');
           lines.forEach(function (line) {
             if (!line.trim()) return;
@@ -1225,6 +1236,15 @@
         }
       }
 
+      function scheduleNextReconnect(fn) {
+        var wait = Math.max(2000, Math.min(60000, ntfyBackoffMs));
+        if (Date.now() < ntfyRateLimitedUntil) {
+          wait = Math.max(wait, ntfyRateLimitedUntil - Date.now());
+        }
+        ntfyBackoffMs = Math.min(60000, Math.round(wait * 1.8));
+        reconnectTimer = setTimeout(fn, wait);
+      }
+
       function startSSEFallback() {
         if (!activeTopic) return;
         closeStreams();
@@ -1233,6 +1253,7 @@
           var es = new EventSource('https://ntfy.sh/' + encodeURIComponent(activeTopic) + '/sse');
           sseConn = es;
           es.onopen = function () {
+            ntfyBackoffMs = 2000;
             setConnState('live', 'Trực tuyến (SSE)');
           };
           es.onmessage = function (ev) {
@@ -1241,12 +1262,12 @@
             } catch (_) {}
           };
           es.onerror = function () {
-            setConnState('warn', 'Tự nối lại...');
+            setConnState('warn', Date.now() < ntfyRateLimitedUntil ? 'ntfy.sh giới hạn (429) — ưu tiên Bark' : 'Tự nối lại...');
             closeStreams();
-            reconnectTimer = setTimeout(connectLiveStream, 2200);
+            scheduleNextReconnect(connectLiveStream);
           };
         } catch (_) {
-          reconnectTimer = setTimeout(connectLiveStream, 2500);
+          scheduleNextReconnect(connectLiveStream);
         }
       }
 
@@ -1270,6 +1291,7 @@
           wsConn = ws;
           ws.onopen = function () {
             wsFailCount = 0;
+            ntfyBackoffMs = 2000;
             setConnState('live', 'Đang canh Map');
           };
           ws.onmessage = function (ev) {
@@ -1283,11 +1305,11 @@
           };
           ws.onclose = function () {
             wsConn = null;
-            setConnState('warn', 'Đang nối lại...');
-            reconnectTimer = setTimeout(function () {
+            setConnState('warn', Date.now() < ntfyRateLimitedUntil ? 'ntfy.sh giới hạn (429) — ưu tiên Bark' : 'Đang nối lại...');
+            scheduleNextReconnect(function () {
               if (wsFailCount >= 2) startSSEFallback();
               else connectLiveStream();
-            }, 1500);
+            });
           };
         } catch (_) {
           wsFailCount = 2;

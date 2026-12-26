@@ -513,39 +513,48 @@ NSString *sanitizeBarkKeyOrURL(NSString *rawInput) {
     }
 
     #define LOAD_FINITE_DBL(key, prop, defVal) do { \
-        if (dict[key]) { \
-            double _v = [dict[key] doubleValue]; \
+        id _raw = dict[key]; \
+        if ([_raw respondsToSelector:@selector(doubleValue)]) { \
+            double _v = [_raw doubleValue]; \
             cfg.prop = isfinite(_v) ? _v : (defVal); \
         } \
     } while (0)
+    #define LOAD_BOOL(key, prop) do { \
+        id _raw = dict[key]; \
+        if ([_raw respondsToSelector:@selector(boolValue)]) cfg.prop = [_raw boolValue]; \
+    } while (0)
+    #define LOAD_INT(key, prop) do { \
+        id _raw = dict[key]; \
+        if ([_raw respondsToSelector:@selector(integerValue)]) cfg.prop = [_raw integerValue]; \
+    } while (0)
 
-    if (dict[@"masterEnabled"])          cfg.masterEnabled          = [dict[@"masterEnabled"] boolValue];
-    if (dict[@"autoAcceptBike"])         cfg.autoAcceptBike         = [dict[@"autoAcceptBike"] boolValue];
-    if (dict[@"filterBikeEnabled"])      cfg.filterBikeEnabled      = [dict[@"filterBikeEnabled"] boolValue];
-    if (dict[@"rejectAllBike"])          cfg.rejectAllBike          = [dict[@"rejectAllBike"] boolValue];
-    if (dict[@"minBikePriceVND"])        cfg.minBikePriceVND        = [dict[@"minBikePriceVND"] integerValue];
-    if (dict[@"expressBlockLongChau"])   cfg.expressBlockLongChau   = [dict[@"expressBlockLongChau"] boolValue];
+    LOAD_BOOL(@"masterEnabled", masterEnabled);
+    LOAD_BOOL(@"autoAcceptBike", autoAcceptBike);
+    LOAD_BOOL(@"filterBikeEnabled", filterBikeEnabled);
+    LOAD_BOOL(@"rejectAllBike", rejectAllBike);
+    LOAD_INT(@"minBikePriceVND", minBikePriceVND);
+    LOAD_BOOL(@"expressBlockLongChau", expressBlockLongChau);
     if ([dict[@"expressBlockedNoteKeywords"] isKindOfClass:[NSString class]]) {
         NSString *savedExpNotes = [dict[@"expressBlockedNoteKeywords"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
         cfg.expressBlockedNoteKeywords = (savedExpNotes.length > 0) ? savedExpNotes : kDefaultExpressBlockedNotes;
     }
-    if (dict[@"expressRejectCloserDropoff"]) cfg.expressRejectCloserDropoff = [dict[@"expressRejectCloserDropoff"] boolValue];
-    if (dict[@"expressCloserExemptFareVND"]) cfg.expressCloserExemptFareVND = [dict[@"expressCloserExemptFareVND"] integerValue];
-    if (dict[@"expressCloserApplyToGroup"])  cfg.expressCloserApplyToGroup  = [dict[@"expressCloserApplyToGroup"] boolValue];
-    if (dict[@"filterExpress2HNormalEnabled"])  cfg.filterExpress2HNormalEnabled  = [dict[@"filterExpress2HNormalEnabled"] boolValue];
-    if (dict[@"rejectAllExpress2HNormal"])      cfg.rejectAllExpress2HNormal      = [dict[@"rejectAllExpress2HNormal"] boolValue];
-    if (dict[@"minExpress2HNormalPriceVND"])    cfg.minExpress2HNormalPriceVND    = [dict[@"minExpress2HNormalPriceVND"] integerValue];
-    if (dict[@"filterExpress2HShopeeEnabled"])  cfg.filterExpress2HShopeeEnabled  = [dict[@"filterExpress2HShopeeEnabled"] boolValue];
-    if (dict[@"rejectAllExpress2HShopee"])      cfg.rejectAllExpress2HShopee      = [dict[@"rejectAllExpress2HShopee"] boolValue];
-    if (dict[@"minExpress2HShopeePriceVND"])    cfg.minExpress2HShopeePriceVND    = [dict[@"minExpress2HShopeePriceVND"] integerValue];
-    if (dict[@"express2HShopeeNightAutoBlock"]) cfg.express2HShopeeNightAutoBlock = [dict[@"express2HShopeeNightAutoBlock"] boolValue];
-    if (dict[@"express2HShopeeNightStartMin"])  cfg.express2HShopeeNightStartMin  = [dict[@"express2HShopeeNightStartMin"] integerValue];
-    if (dict[@"express2HShopeeNightEndMin"])    cfg.express2HShopeeNightEndMin    = [dict[@"express2HShopeeNightEndMin"] integerValue];
-    if (dict[@"rejectAllFood"])          cfg.rejectAllFood          = [dict[@"rejectAllFood"] boolValue];
-    if (dict[@"minFoodPriceVND"])        cfg.minFoodPriceVND        = [dict[@"minFoodPriceVND"] integerValue];
-    if (dict[@"foodBlockMallAndBasement"]) cfg.foodBlockMallAndBasement = [dict[@"foodBlockMallAndBasement"] boolValue];
-    if (dict[@"foodBlockCrowdedChains"])   cfg.foodBlockCrowdedChains   = [dict[@"foodBlockCrowdedChains"] boolValue];
-    if (dict[@"foodMaxMerchantOrders"])    cfg.foodMaxMerchantOrders    = [dict[@"foodMaxMerchantOrders"] integerValue];
+    LOAD_BOOL(@"expressRejectCloserDropoff", expressRejectCloserDropoff);
+    LOAD_INT(@"expressCloserExemptFareVND", expressCloserExemptFareVND);
+    LOAD_BOOL(@"expressCloserApplyToGroup", expressCloserApplyToGroup);
+    LOAD_BOOL(@"filterExpress2HNormalEnabled", filterExpress2HNormalEnabled);
+    LOAD_BOOL(@"rejectAllExpress2HNormal", rejectAllExpress2HNormal);
+    LOAD_INT(@"minExpress2HNormalPriceVND", minExpress2HNormalPriceVND);
+    LOAD_BOOL(@"filterExpress2HShopeeEnabled", filterExpress2HShopeeEnabled);
+    LOAD_BOOL(@"rejectAllExpress2HShopee", rejectAllExpress2HShopee);
+    LOAD_INT(@"minExpress2HShopeePriceVND", minExpress2HShopeePriceVND);
+    LOAD_BOOL(@"express2HShopeeNightAutoBlock", express2HShopeeNightAutoBlock);
+    LOAD_INT(@"express2HShopeeNightStartMin", express2HShopeeNightStartMin);
+    LOAD_INT(@"express2HShopeeNightEndMin", express2HShopeeNightEndMin);
+    LOAD_BOOL(@"rejectAllFood", rejectAllFood);
+    LOAD_INT(@"minFoodPriceVND", minFoodPriceVND);
+    LOAD_BOOL(@"foodBlockMallAndBasement", foodBlockMallAndBasement);
+    LOAD_BOOL(@"foodBlockCrowdedChains", foodBlockCrowdedChains);
+    LOAD_INT(@"foodMaxMerchantOrders", foodMaxMerchantOrders);
     if ([dict[@"foodMallKeywords"] isKindOfClass:[NSString class]]) {
         NSString *savedMall = dict[@"foodMallKeywords"];
         NSString *v47DefaultMall = @"vincom, aeon, lotte mall, lotte center, lotte mart, royal city, times city, park hill, big c, bigc, go! thang long, tops market, mega market, the garden, indochina, iph, the loop, keangnam, landmark 72, tasco mall, savico, artemis, discovery complex, trang tien plaza, ho guom plaza, mac plaza, machinco, mipec, the zei, tnr tower, sun plaza, cho dong xuan, trung tam thuong mai, tttm, tang ham, ham b1, ham b2, ham b3, gian hang, kiosk, food court, goods court, tang l1, tang l2, tang l3, tang l4, tang l5, 72a nguyen trai, 458 minh khai, 191 ba trieu, 54a nguyen chi thanh, 119 tran duy hung, 222 tran duy hung, 272 vo chi cong, 54 lieu giai, 241 xuan thuy, 27 co linh, 302 cau giay";
@@ -556,53 +565,53 @@ NSString *sanitizeBarkKeyOrURL(NSString *rawInput) {
         NSString *v47DefaultChain = @"phe la, katinat, ca phe muoi chu long, phuc long, koi the, the alley, gong cha, chagee, starbucks, lotteria, kfc, jollibee, mcdonald, popeyes, texas chicken, burger king, pizza 4p, pizza hut, domino, al fresco, com tho anh nguyen, com suon cay himc, bami king, haidilao, dookki, manwah, gogi house, kichi kichi, marukame";
         cfg.foodChainKeywords = [savedChain isEqualToString:v47DefaultChain] ? kDefaultFoodChainKeywords : savedChain;
     }
-    if (dict[@"foodAcceptLongDistance"])     cfg.foodAcceptLongDistance     = [dict[@"foodAcceptLongDistance"] boolValue];
+    LOAD_BOOL(@"foodAcceptLongDistance", foodAcceptLongDistance);
     LOAD_FINITE_DBL(@"minFoodDistanceKm", minFoodDistanceKm, 3.0);
-    if (dict[@"arGuardEnabled"])             cfg.arGuardEnabled             = [dict[@"arGuardEnabled"] boolValue];
-    if (dict[@"arEnterPct"])                 cfg.arEnterPct                 = [dict[@"arEnterPct"] integerValue];
-    if (dict[@"arExitPct"])                  cfg.arExitPct                  = [dict[@"arExitPct"] integerValue];
-    if (dict[@"arCriticalPct"])              cfg.arCriticalPct              = [dict[@"arCriticalPct"] integerValue];
+    LOAD_BOOL(@"arGuardEnabled", arGuardEnabled);
+    LOAD_INT(@"arEnterPct", arEnterPct);
+    LOAD_INT(@"arExitPct", arExitPct);
+    LOAD_INT(@"arCriticalPct", arCriticalPct);
     LOAD_FINITE_DBL(@"arRecoveryMaxBikeKm", arRecoveryMaxBikeKm, 6.0);
-    if (dict[@"arAntiStreakOfflineEnabled"]) cfg.arAntiStreakOfflineEnabled = [dict[@"arAntiStreakOfflineEnabled"] boolValue];
-    if (dict[@"arAntiStreakPauseSec"])       cfg.arAntiStreakPauseSec       = [dict[@"arAntiStreakPauseSec"] integerValue];
-    if (dict[@"arHardFloor50Protect"])       cfg.arHardFloor50Protect       = [dict[@"arHardFloor50Protect"] boolValue];
-    if (dict[@"arAutoResetDaily"])           cfg.arAutoResetDaily           = [dict[@"arAutoResetDaily"] boolValue];
-    if (dict[@"smartCoolMode"])              cfg.smartCoolMode              = [dict[@"smartCoolMode"] boolValue];
-    if (dict[@"statusPillHUDEnabled"])   cfg.statusPillHUDEnabled   = [dict[@"statusPillHUDEnabled"] boolValue];
-    if (dict[@"tapVerifyRetries"])       cfg.tapVerifyRetries       = [dict[@"tapVerifyRetries"] integerValue];
-    if (dict[@"hapticEnabled"])          cfg.hapticEnabled          = [dict[@"hapticEnabled"] boolValue];
-    if (dict[@"dryRunMode"])             cfg.dryRunMode             = [dict[@"dryRunMode"] boolValue];
+    LOAD_BOOL(@"arAntiStreakOfflineEnabled", arAntiStreakOfflineEnabled);
+    LOAD_INT(@"arAntiStreakPauseSec", arAntiStreakPauseSec);
+    LOAD_BOOL(@"arHardFloor50Protect", arHardFloor50Protect);
+    LOAD_BOOL(@"arAutoResetDaily", arAutoResetDaily);
+    LOAD_BOOL(@"smartCoolMode", smartCoolMode);
+    LOAD_BOOL(@"statusPillHUDEnabled", statusPillHUDEnabled);
+    LOAD_INT(@"tapVerifyRetries", tapVerifyRetries);
+    LOAD_BOOL(@"hapticEnabled", hapticEnabled);
+    LOAD_BOOL(@"dryRunMode", dryRunMode);
 
-    if (dict[@"pauseAfterRejectFood"])   cfg.pauseAfterRejectFood   = [dict[@"pauseAfterRejectFood"] boolValue];
-    if (dict[@"pauseDurationSec"])       cfg.pauseDurationSec       = [dict[@"pauseDurationSec"] integerValue];
-    if (dict[@"autoKillAndRelaunchApp"]) cfg.autoKillAndRelaunchApp = [dict[@"autoKillAndRelaunchApp"] boolValue];
-    if (dict[@"relaunchLeadSec"])        cfg.relaunchLeadSec        = [dict[@"relaunchLeadSec"] integerValue];
+    LOAD_BOOL(@"pauseAfterRejectFood", pauseAfterRejectFood);
+    LOAD_INT(@"pauseDurationSec", pauseDurationSec);
+    LOAD_BOOL(@"autoKillAndRelaunchApp", autoKillAndRelaunchApp);
+    LOAD_INT(@"relaunchLeadSec", relaunchLeadSec);
     if ([dict[@"driverAppBundleID"] isKindOfClass:[NSString class]])    cfg.driverAppBundleID    = dict[@"driverAppBundleID"];
     if ([dict[@"driverAppExecName"] isKindOfClass:[NSString class]])    cfg.driverAppExecName    = dict[@"driverAppExecName"];
     if ([dict[@"driverAppDisplayName"] isKindOfClass:[NSString class]]) cfg.driverAppDisplayName = dict[@"driverAppDisplayName"];
 
-    if (dict[@"mapRelayEnabled"])        cfg.mapRelayEnabled        = [dict[@"mapRelayEnabled"] boolValue];
+    LOAD_BOOL(@"mapRelayEnabled", mapRelayEnabled);
     if ([dict[@"mapRelayTopic"] isKindOfClass:[NSString class]]) {
         cfg.mapRelayTopic = sanitizeMapRelayTopic(dict[@"mapRelayTopic"]);
     }
     if ([dict[@"mapRelayBarkKey"] isKindOfClass:[NSString class]]) {
         cfg.mapRelayBarkKey = sanitizeBarkKeyOrURL(dict[@"mapRelayBarkKey"]);
     }
-    if (dict[@"mapRelayReturnToDriver"]) cfg.mapRelayReturnToDriver = [dict[@"mapRelayReturnToDriver"] boolValue];
-    if (dict[@"autoRelayPhoneToBark"])   cfg.autoRelayPhoneToBark   = [dict[@"autoRelayPhoneToBark"] boolValue];
+    LOAD_BOOL(@"mapRelayReturnToDriver", mapRelayReturnToDriver);
+    LOAD_BOOL(@"autoRelayPhoneToBark", autoRelayPhoneToBark);
 
-    if (dict[@"telegramLogEnabled"])        cfg.telegramLogEnabled        = [dict[@"telegramLogEnabled"] boolValue];
+    LOAD_BOOL(@"telegramLogEnabled", telegramLogEnabled);
     if ([dict[@"telegramBotToken"] isKindOfClass:[NSString class]]) {
         cfg.telegramBotToken = [dict[@"telegramBotToken"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     }
     if ([dict[@"telegramChatId"] isKindOfClass:[NSString class]]) {
         cfg.telegramChatId = [dict[@"telegramChatId"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     }
-    if (dict[@"telegramLogMode"]) {
+    if ([dict[@"telegramLogMode"] respondsToSelector:@selector(integerValue)]) {
         NSInteger tm = [dict[@"telegramLogMode"] integerValue];
         cfg.telegramLogMode = (tm == 0) ? 0 : 1;
     }
-    if (dict[@"telegramAutoSendDailyFile"]) cfg.telegramAutoSendDailyFile = [dict[@"telegramAutoSendDailyFile"] boolValue];
+    LOAD_BOOL(@"telegramAutoSendDailyFile", telegramAutoSendDailyFile);
 
     BOOL generatedNewTopic = NO;
     if (cfg.mapRelayTopic.length < 4) {
@@ -610,7 +619,9 @@ NSString *sanitizeBarkKeyOrURL(NSString *rawInput) {
         generatedNewTopic = YES;
     }
 
-    if (dict[@"coordMode"])              cfg.coordMode              = (CoordMode)[dict[@"coordMode"] integerValue];
+    if ([dict[@"coordMode"] respondsToSelector:@selector(integerValue)]) cfg.coordMode = (CoordMode)[dict[@"coordMode"] integerValue];
+    #undef LOAD_BOOL
+    #undef LOAD_INT
     LOAD_FINITE_DBL(@"closeXRatio",    closeXRatio,    0.903);
     LOAD_FINITE_DBL(@"closeOffsetX",   closeOffsetX,   0.0);
     LOAD_FINITE_DBL(@"closeOffsetY",   closeOffsetY,   0.0);
@@ -3567,10 +3578,14 @@ static NSString *resolveBarkIPv4ViaCloudflareDoH(void) {
     return resolveHostIPv4ViaCloudflareDoH(@"api.day.app", @"43.155.109.24");
 }
 
+static double sNtfyRateLimitedUntilEpoch = 0.0;
+
 static BOOL postBarkRequestSynchronously(NSString *endpointURLString,
                                          NSString *hostHeaderOverride,
                                          NSData *jsonBody,
+                                         NSInteger *outHTTPStatus,
                                          NSError * __strong *outError) {
+    if (outHTTPStatus) *outHTTPStatus = 0;
     NSURL *url = [NSURL URLWithString:endpointURLString];
     if (!url || !jsonBody) return NO;
 
@@ -3585,14 +3600,20 @@ static BOOL postBarkRequestSynchronously(NSString *endpointURLString,
     }
 
     __block BOOL success = NO;
+    __block NSInteger statusCode = 0;
     __block NSError *reqErr = nil;
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
     NSURLSessionDataTask *task = [sharedMapRelayURLSession() dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
         NSHTTPURLResponse *http = [resp isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)resp : nil;
+        if (http) statusCode = http.statusCode;
         if (!err && http && http.statusCode >= 200 && http.statusCode < 300) {
             success = YES;
-        } else {
+        } else if (err) {
             reqErr = err;
+        } else if (http) {
+            reqErr = [NSError errorWithDomain:@"BarkHTTP"
+                                         code:http.statusCode
+                                     userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"Bark HTTP %ld", (long)http.statusCode]}];
         }
         dispatch_semaphore_signal(sem);
     }];
@@ -3600,6 +3621,7 @@ static BOOL postBarkRequestSynchronously(NSString *endpointURLString,
     if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.7 * NSEC_PER_SEC))) != 0) {
         [task cancel];
     }
+    if (outHTTPStatus) *outHTTPStatus = statusCode;
     if (outError) *outError = reqErr;
     return success;
 }
@@ -3655,22 +3677,23 @@ static BOOL postBarkPayloadSynchronously(NSString *barkKeyOrURL,
     BOOL preferDirectIP = (isOfficialDayApp && deviceKeyOnly.length >= 6 && now < sSystemDNSBypassUntilEpoch);
 
     NSError *err = nil;
+    NSInteger httpCode = 0;
     BOOL ok = NO;
     if (preferDirectIP) {
         NSString *barkIP = resolveBarkIPv4ViaCloudflareDoH();
         NSString *fallbackURL = [NSString stringWithFormat:@"http://%@/%@", barkIP, deviceKeyOnly];
-        ok = postBarkRequestSynchronously(fallbackURL, @"api.day.app", barkData, &err);
+        ok = postBarkRequestSynchronously(fallbackURL, @"api.day.app", barkData, &httpCode, &err);
         if (ok && outUsedDirectIP) {
             *outUsedDirectIP = YES;
         }
     }
-    if (!ok) {
-        ok = postBarkRequestSynchronously(endpointURL, nil, barkData, &err);
+    if (!ok && httpCode < 400) {
+        ok = postBarkRequestSynchronously(endpointURL, nil, barkData, &httpCode, &err);
     }
-    if (!ok && !preferDirectIP && isOfficialDayApp && deviceKeyOnly.length >= 6) {
+    if (!ok && !preferDirectIP && httpCode == 0 && isOfficialDayApp && deviceKeyOnly.length >= 6) {
         NSString *barkIP = resolveBarkIPv4ViaCloudflareDoH();
         NSString *fallbackURL = [NSString stringWithFormat:@"http://%@/%@", barkIP, deviceKeyOnly];
-        ok = postBarkRequestSynchronously(fallbackURL, @"api.day.app", barkData, &err);
+        ok = postBarkRequestSynchronously(fallbackURL, @"api.day.app", barkData, &httpCode, &err);
         if (ok) {
             sSystemDNSBypassUntilEpoch = [[NSDate date] timeIntervalSince1970] + 180.0;
             if (outUsedDirectIP) *outUsedDirectIP = YES;
@@ -3684,7 +3707,9 @@ static BOOL postNtfyPayloadSynchronously(NSString *urlString,
                                          NSString *hostHeaderOverride,
                                          NSString *clickURL,
                                          NSData *jsonBody,
+                                         NSInteger *outHTTPStatus,
                                          NSError * __strong *outError) {
+    if (outHTTPStatus) *outHTTPStatus = 0;
     NSURL *url = [NSURL URLWithString:urlString];
     if (!url || !jsonBody) return NO;
 
@@ -3708,14 +3733,23 @@ static BOOL postNtfyPayloadSynchronously(NSString *urlString,
     }
 
     __block BOOL success = NO;
+    __block NSInteger statusCode = 0;
     __block NSError *reqErr = nil;
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
     NSURLSessionDataTask *task = [sharedMapRelayURLSession() dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
         NSHTTPURLResponse *http = [resp isKindOfClass:[NSHTTPURLResponse class]] ? (NSHTTPURLResponse *)resp : nil;
+        if (http) statusCode = http.statusCode;
         if (!err && http && http.statusCode >= 200 && http.statusCode < 300) {
             success = YES;
-        } else {
+        } else if (err) {
             reqErr = err;
+        } else if (http) {
+            NSString *desc = (http.statusCode == 429)
+                ? @"ntfy HTTP 429 (hết giới hạn ngày)"
+                : [NSString stringWithFormat:@"ntfy HTTP %ld", (long)http.statusCode];
+            reqErr = [NSError errorWithDomain:@"NtfyHTTP"
+                                         code:http.statusCode
+                                     userInfo:@{NSLocalizedDescriptionKey: desc}];
         }
         dispatch_semaphore_signal(sem);
     }];
@@ -3723,6 +3757,7 @@ static BOOL postNtfyPayloadSynchronously(NSString *urlString,
     if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC))) != 0) {
         [task cancel];
     }
+    if (outHTTPStatus) *outHTTPStatus = statusCode;
     if (outError) *outError = reqErr;
     return success;
 }
@@ -3807,36 +3842,44 @@ static void dispatchMapRelayPayloadWithNonceAsync(double lat,
                 });
             }
 
-            // 2. Dual-path ntfy.sh Push (Web SSE + Android MacroDroid + iOS backup)
-            dispatch_group_async(grp, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
-                NSString *primaryURL = [NSString stringWithFormat:@"https://ntfy.sh/%@", topic];
-                NSError *nErr = nil;
-                BOOL ok = NO;
-                double now = [[NSDate date] timeIntervalSince1970];
-                BOOL preferDirectIP = (now < sSystemDNSBypassUntilEpoch);
-                if (preferDirectIP) {
-                    NSString *directIP = resolveNtfyIPv4ViaCloudflareDoH();
-                    NSString *fallbackURL = [NSString stringWithFormat:@"http://%@/%@", directIP, topic];
-                    ok = postNtfyPayloadSynchronously(fallbackURL, @"ntfy.sh", gmapsWebURL, jsonData, &nErr);
-                    if (ok) {
-                        ntfyUsedDirectIP = YES;
+            // 2. Dual-path ntfy.sh Push (skip briefly when Bark is active and ntfy recently hit HTTP 429 daily limit)
+            double nowStart = [[NSDate date] timeIntervalSince1970];
+            BOOL skipNtfyForCooldown = (barkKey.length >= 6 && nowStart < sNtfyRateLimitedUntilEpoch);
+            if (!skipNtfyForCooldown) {
+                dispatch_group_async(grp, dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+                    NSString *primaryURL = [NSString stringWithFormat:@"https://ntfy.sh/%@", topic];
+                    NSError *nErr = nil;
+                    NSInteger nCode = 0;
+                    BOOL ok = NO;
+                    double now = [[NSDate date] timeIntervalSince1970];
+                    BOOL preferDirectIP = (now < sSystemDNSBypassUntilEpoch);
+                    if (preferDirectIP) {
+                        NSString *directIP = resolveNtfyIPv4ViaCloudflareDoH();
+                        NSString *fallbackURL = [NSString stringWithFormat:@"http://%@/%@", directIP, topic];
+                        ok = postNtfyPayloadSynchronously(fallbackURL, @"ntfy.sh", gmapsWebURL, jsonData, &nCode, &nErr);
+                        if (ok) {
+                            ntfyUsedDirectIP = YES;
+                        }
                     }
-                }
-                if (!ok) {
-                    ok = postNtfyPayloadSynchronously(primaryURL, nil, gmapsWebURL, jsonData, &nErr);
-                }
-                if (!ok && !preferDirectIP) {
-                    NSString *directIP = resolveNtfyIPv4ViaCloudflareDoH();
-                    NSString *fallbackURL = [NSString stringWithFormat:@"http://%@/%@", directIP, topic];
-                    ok = postNtfyPayloadSynchronously(fallbackURL, @"ntfy.sh", gmapsWebURL, jsonData, &nErr);
-                    if (ok) {
-                        sSystemDNSBypassUntilEpoch = [[NSDate date] timeIntervalSince1970] + 180.0;
-                        ntfyUsedDirectIP = YES;
+                    if (!ok && nCode < 400) {
+                        ok = postNtfyPayloadSynchronously(primaryURL, nil, gmapsWebURL, jsonData, &nCode, &nErr);
                     }
-                }
-                ntfySentOK = ok;
-                ntfyErr = nErr;
-            });
+                    if (!ok && !preferDirectIP && nCode == 0) {
+                        NSString *directIP = resolveNtfyIPv4ViaCloudflareDoH();
+                        NSString *fallbackURL = [NSString stringWithFormat:@"http://%@/%@", directIP, topic];
+                        ok = postNtfyPayloadSynchronously(fallbackURL, @"ntfy.sh", gmapsWebURL, jsonData, &nCode, &nErr);
+                        if (ok) {
+                            sSystemDNSBypassUntilEpoch = [[NSDate date] timeIntervalSince1970] + 180.0;
+                            ntfyUsedDirectIP = YES;
+                        }
+                    }
+                    if (nCode == 429) {
+                        sNtfyRateLimitedUntilEpoch = [[NSDate date] timeIntervalSince1970] + 600.0;
+                    }
+                    ntfySentOK = ok;
+                    ntfyErr = nErr;
+                });
+            }
 
             dispatch_group_wait(grp, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.2 * NSEC_PER_SEC)));
 
