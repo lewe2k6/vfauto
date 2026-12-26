@@ -232,23 +232,76 @@ static const NSUInteger kTelegramMaxQueueItems  = 600;   // RAM ceiling when off
                                         sourceTag:(NSString *)sourceTag
                                         statusStr:(NSString *)statusStr
                                           timeStr:(NSString *)timeStr {
-    NSString *cleanPhone = [phone isKindOfClass:[NSString class]]
-        ? [phone stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
-        : @"";
-    if (cleanPhone.length < 8) return @"";
+    return [self formatPhoneContactCardHTMLWithPrimaryPhone:phone
+                                              customerPhone:nil
+                                                pickupPhone:nil
+                                               dropoffPhone:nil
+                                                  actorName:actorName
+                                               serviceTitle:serviceTitle
+                                                    orderId:orderId
+                                                  sourceTag:sourceTag
+                                                  statusStr:statusStr
+                                                    timeStr:timeStr];
+}
 
-    NSString *svc = (serviceTitle.length > 0) ? serviceTitle : @"Xanh SM";
++ (NSString *)formatPhoneContactCardHTMLWithPrimaryPhone:(NSString *)primaryPhone
+                                           customerPhone:(NSString *)customerPhone
+                                             pickupPhone:(NSString *)pickupPhone
+                                            dropoffPhone:(NSString *)dropoffPhone
+                                               actorName:(NSString *)actorName
+                                            serviceTitle:(NSString *)serviceTitle
+                                                 orderId:(NSString *)orderId
+                                               sourceTag:(NSString *)sourceTag
+                                               statusStr:(NSString *)statusStr
+                                                 timeStr:(NSString *)timeStr {
+    NSCharacterSet *ws = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    NSString *pPrim = [primaryPhone isKindOfClass:[NSString class]] ? [primaryPhone stringByTrimmingCharactersInSet:ws] : @"";
+    NSString *pCust = [customerPhone isKindOfClass:[NSString class]] ? [customerPhone stringByTrimmingCharactersInSet:ws] : @"";
+    NSString *pPick = [pickupPhone isKindOfClass:[NSString class]] ? [pickupPhone stringByTrimmingCharactersInSet:ws] : @"";
+    NSString *pDrop = [dropoffPhone isKindOfClass:[NSString class]] ? [dropoffPhone stringByTrimmingCharactersInSet:ws] : @"";
+
+    NSMutableOrderedSet<NSString *> *uniq = [NSMutableOrderedSet orderedSetWithCapacity:3];
+    if (pPick.length >= 8) [uniq addObject:pPick];
+    if (pDrop.length >= 8) [uniq addObject:pDrop];
+    if (pCust.length >= 8) [uniq addObject:pCust];
+    if (pPrim.length >= 8) [uniq addObject:pPrim];
+    if (uniq.count == 0) return @"";
+
+    NSString *svcRaw = (serviceTitle.length > 0) ? serviceTitle : @"Xanh SM";
+    NSString *svc = [self cleanOCRAddressText:svcRaw];
+    if (svc.length == 0) svc = @"Xanh SM";
     NSString *tStr = (timeStr.length > 0) ? timeStr : @"";
     NSString *src = (sourceTag.length > 0) ? sourceTag : @"Cache";
 
-    NSMutableString *html = [NSMutableString stringWithCapacity:256];
+    NSMutableString *html = [NSMutableString stringWithCapacity:320];
     [html appendFormat:@"📞 <b>SĐT Khách • %@</b>", [self escapeHTML:svc]];
     if (tStr.length > 0) {
         [html appendFormat:@" <code>[%@]</code>", [self escapeHTML:tStr]];
     }
     [html appendFormat:@" (<i>%@</i>)\n", [self escapeHTML:src]];
-    // Plain text phone number (outside <code>/<pre>) so Telegram iOS auto-links it for 1-tap call!
-    [html appendFormat:@"☎️ %@", [self escapeHTML:cleanPhone]];
+
+    // Plain text phone numbers (outside <code>/<pre>) so Telegram iOS auto-links every number for 1-tap call!
+    if (uniq.count == 1) {
+        [html appendFormat:@"☎️ %@", [self escapeHTML:uniq.firstObject]];
+    } else {
+        NSMutableArray<NSString *> *phoneLines = [NSMutableArray arrayWithCapacity:3];
+        if (pPick.length >= 8) {
+            [phoneLines addObject:[NSString stringWithFormat:@"🟢 Lấy hàng (Gửi): %@", [self escapeHTML:pPick]]];
+        }
+        if (pDrop.length >= 8 && ![pDrop isEqualToString:pPick]) {
+            [phoneLines addObject:[NSString stringWithFormat:@"🔵 Giao hàng (Nhận): %@", [self escapeHTML:pDrop]]];
+        }
+        if (pCust.length >= 8 && ![pCust isEqualToString:pPick] && ![pCust isEqualToString:pDrop]) {
+            [phoneLines addObject:[NSString stringWithFormat:@"☎️ Khách đặt: %@", [self escapeHTML:pCust]]];
+        }
+        if (phoneLines.count == 0) {
+            for (NSString *ph in uniq) {
+                [phoneLines addObject:[NSString stringWithFormat:@"☎️ %@", [self escapeHTML:ph]]];
+            }
+        }
+        [html appendString:[phoneLines componentsJoinedByString:@"\n"]];
+    }
+
     if (actorName.length > 0) {
         [html appendFormat:@"\n👤 Khách: %@", [self escapeHTML:actorName]];
     }

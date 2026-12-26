@@ -36,7 +36,7 @@ jobs:
           make all
           ls -lh build/
 
-      - name: "Run Native Objective-C Verification Suite (29 Suites - Sniffer, Food, Phone, AR-Sync, HUD, Telegram & GiaGocLive)"
+      - name: "Run Native Objective-C Verification Suite (31 Suites - Sniffer, Food, Phone, AR-Sync, HUD, Telegram & GiaGocLive)"
         run: |
           clang -fobjc-arc -O2 -Wno-deprecated-declarations -IShared -ISources/Daemon -ISources/GiaGocApp \
             scripts/verify_sniffer_suite.m \
@@ -67,9 +67,9 @@ jobs:
       - name: Publish Direct Download Release for Safari iPhone
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v5.6.13-ts
-          name: "Pin & Nhiệt Độ v5.6.13 (Báo Cáo [PHONE-DIAG] Tức Thì Khi Bật / Test Telegram + Quét Sâu 2 Tầng GSM 3.21.1 + Xóa % OCR)"
-          body: "Bản v5.6.13 khắc phục hoàn toàn lỗi mất dòng khởi động [PHONE-DIAG] khi bật/tắt nhanh: (1) Gửi thẻ chẩn đoán [PHONE-DIAG] ưu tiên 0.15s ngay mỗi lần bật daemon mới hoặc bấm nút 'Test Telegram' (liệt kê Top 5 file mới nhất trong container vn.gsm.md, key trong vn.gsm.md.plist, và trạng thái đọc RAM); (2) Mở rộng quét sâu 2 tầng thư mục Caches/Documents/Application Support/Preferences + bắt khóa customer_phone_number dạng nhị phân; (3) Làm sạch ký tự '%' trên tên dịch vụ và lý do ở thẻ đơn Telegram."
+          tag_name: v5.6.14-ts
+          name: "Pin & Nhiệt Độ v5.6.14 (Thẻ SĐT Khách Hoàn Chỉnh: Tách Người Gửi/Nhận + Chặn Tuyệt Đối SĐT Tài Xế + Dọn Log Sạch)"
+          body: "Bản v5.6.14 hoàn thiện tính năng gửi SĐT khách bấm gọi 1 chạm trên Telegram theo dữ liệu thật GSM 3.21.1: (1) Tách rõ SĐT Người gửi/Lấy (path[0]) và Người nhận/Giao (path[1]) cho đơn Express khi 2 số khác nhau (nếu giống nhau gom gọn 1 số); (2) Tự động học mọi SĐT tài xế từ [DRV] data.driver.phone_number & LocalPreferences + loại thẳng gói trạng thái st=ONLINE không có mã đơn để không bao giờ bắn nhầm số của tài xế; (3) Tắt spam log [PHONE-DIAG] trên đơn COMPLETED/ONLINE (vẫn giữ nút Test Telegram soi chẩn đoán khi cần)."
           prerelease: false
           files: |
             build/PinNhietDo_TS.tipa

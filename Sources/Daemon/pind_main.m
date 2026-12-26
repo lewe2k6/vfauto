@@ -1757,35 +1757,12 @@ static int runWorkerMain(void) {
 
         [[GSMOrderPayloadSniffer sharedSniffer] setPhoneProbeHandler:^(GSMPhoneProbeEvent *ev) {
             if (!ev) return;
-            NSString *shortId = (ev.orderId.length >= 6)
-                ? [NSString stringWithFormat:@"..%@", [ev.orderId substringFromIndex:(ev.orderId.length - 6)]]
-                : @"-";
-            NSString *stStr = [NSString stringWithFormat:@"%@/%@",
-                               ev.orderStatus.length > 0 ? ev.orderStatus : @"?",
-                               ev.pickupStatus.length > 0 ? ev.pickupStatus : @"?"];
-            NSString *svcStr = ev.serviceDisplayName.length > 0 ? ev.serviceDisplayName : @"Xanh SM";
-            NSString *phonePart = (ev.primaryNormalizedPhone.length > 0)
-                ? [NSString stringWithFormat:@"SĐT=%@", ev.primaryNormalizedPhone]
-                : @"SĐT=(KHÔNG CÓ)";
-            NSMutableArray<NSString *> *previewFindings = [NSMutableArray arrayWithCapacity:4];
-            for (NSString *item in ev.phoneFindings) {
-                if (previewFindings.count >= 4) break;
-                [previewFindings addObject:item];
+            if (ev.primaryNormalizedPhone.length < 8 &&
+                ev.customerPhone.length < 8 &&
+                ev.pickupPhone.length < 8 &&
+                ev.dropoffPhone.length < 8) {
+                return;
             }
-            NSString *keysSummary = (previewFindings.count > 0)
-                ? [previewFindings componentsJoinedByString:@", "]
-                : @"(chưa thấy key phone)";
-
-            appendDaemonLog(@"[PHONE-DIAG] %@ (%@) | id=%@ | st=%@ | %@ | keys=[%@]",
-                            svcStr,
-                            ev.sniffSourceTag ?: @"WAL",
-                            shortId,
-                            stStr,
-                            phonePart,
-                            keysSummary);
-            notify_post(kNotifyStatsUpdated);
-
-            if (ev.primaryNormalizedPhone.length < 8) return;
 
             NSString *uStatus = [ev.orderStatus ?: @"" uppercaseString];
             BOOL isTerminal = ([uStatus containsString:@"CANCEL"] ||
@@ -1797,13 +1774,9 @@ static int runWorkerMain(void) {
 
             [phoneTgLock lock];
             BOOL matchesAcceptedId = (ev.orderId.length == 26 && [latestAcceptedOrderIdForPhone isEqualToString:ev.orderId]);
-            BOOL isOlderThanNewest = NO;
-            if (ev.orderId.length == 26) {
-                if (newestPhoneOrderIdSeen.length == 26 && [ev.orderId compare:newestPhoneOrderIdSeen] == NSOrderedAscending) {
-                    isOlderThanNewest = YES;
-                } else if (newestPhoneOrderIdSeen.length == 0 || [ev.orderId compare:newestPhoneOrderIdSeen] == NSOrderedDescending) {
-                    newestPhoneOrderIdSeen = [ev.orderId copy];
-                }
+            if (ev.orderId.length == 26 &&
+                (newestPhoneOrderIdSeen.length == 0 || [ev.orderId compare:newestPhoneOrderIdSeen] == NSOrderedDescending)) {
+                newestPhoneOrderIdSeen = [ev.orderId copy];
             }
             [phoneTgLock unlock];
 
@@ -1816,7 +1789,11 @@ static int runWorkerMain(void) {
                 }
             }
 
-            NSString *dedupeKey = [NSString stringWithFormat:@"%@|%@", ev.orderId ?: @"", ev.primaryNormalizedPhone];
+            NSString *dedupeKey = [NSString stringWithFormat:@"%@|%@|%@|%@",
+                                   ev.orderId ?: @"",
+                                   ev.primaryNormalizedPhone ?: @"",
+                                   ev.pickupPhone ?: @"",
+                                   ev.dropoffPhone ?: @""];
             BOOL shouldSendCard = NO;
             [phoneTgLock lock];
             if (![sentTgPhoneSet containsObject:dedupeKey]) {
@@ -1845,13 +1822,35 @@ static int runWorkerMain(void) {
                 NSString *tStr = [sPhoneTF stringFromDate:[NSDate date]] ?: @"";
                 [phoneTgLock unlock];
 
-                NSString *cardHTML = [TelegramLogRelay formatPhoneContactCardHTMLWithPhone:ev.primaryNormalizedPhone
-                                                                                 actorName:ev.customerName
-                                                                              serviceTitle:svcStr
-                                                                                   orderId:ev.orderId
-                                                                                 sourceTag:ev.sniffSourceTag
-                                                                                 statusStr:stStr
-                                                                                   timeStr:tStr];
+                NSString *stStr = [NSString stringWithFormat:@"%@/%@",
+                                   ev.orderStatus.length > 0 ? ev.orderStatus : @"?",
+                                   ev.pickupStatus.length > 0 ? ev.pickupStatus : @"?"];
+                NSString *svcStr = ev.serviceDisplayName.length > 0 ? ev.serviceDisplayName : @"Xanh SM";
+
+                NSMutableArray<NSString *> *logPhones = [NSMutableArray arrayWithCapacity:3];
+                if (ev.pickupPhone.length >= 8)  [logPhones addObject:[NSString stringWithFormat:@"Lấy=%@", ev.pickupPhone]];
+                if (ev.dropoffPhone.length >= 8 && ![ev.dropoffPhone isEqualToString:ev.pickupPhone]) {
+                    [logPhones addObject:[NSString stringWithFormat:@"Giao=%@", ev.dropoffPhone]];
+                }
+                if (logPhones.count == 0 && ev.primaryNormalizedPhone.length >= 8) {
+                    [logPhones addObject:ev.primaryNormalizedPhone];
+                }
+                appendDaemonLog(@"[SĐT KHÁCH] %@ (%@) | %@",
+                                svcStr,
+                                ev.sniffSourceTag ?: @"FSCache",
+                                [logPhones componentsJoinedByString:@" • "]);
+                notify_post(kNotifyStatsUpdated);
+
+                NSString *cardHTML = [TelegramLogRelay formatPhoneContactCardHTMLWithPrimaryPhone:ev.primaryNormalizedPhone
+                                                                                    customerPhone:ev.customerPhone
+                                                                                      pickupPhone:ev.pickupPhone
+                                                                                     dropoffPhone:ev.dropoffPhone
+                                                                                        actorName:ev.customerName
+                                                                                     serviceTitle:svcStr
+                                                                                          orderId:ev.orderId
+                                                                                        sourceTag:ev.sniffSourceTag
+                                                                                        statusStr:stStr
+                                                                                          timeStr:tStr];
                 [[TelegramLogRelay sharedRelay] enqueuePhoneContactCardHTML:cardHTML];
             }
         }];

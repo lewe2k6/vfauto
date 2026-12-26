@@ -169,7 +169,11 @@ static BOOL gsmIsPhoneCandidateKeyName(NSString *keyName) {
 @property (nonatomic, strong) NSMutableArray<NSString *> *findings;
 @property (nonatomic, strong) NSMutableArray<NSString *> *keyNames;
 @property (nonatomic, strong) NSMutableSet<NSString *>   *seenKeys;
+@property (nonatomic, strong) NSMutableArray<NSString *> *driverPhones;
 @property (nonatomic, copy)   NSString *bestPhone;
+@property (nonatomic, copy)   NSString *customerPhone;
+@property (nonatomic, copy)   NSString *pickupPhone;
+@property (nonatomic, copy)   NSString *dropoffPhone;
 @property (nonatomic, assign) NSInteger bestPriority;
 @property (nonatomic, copy)   NSString *bestOrderId;
 @property (nonatomic, copy)   NSString *bestStatus;
@@ -228,9 +232,10 @@ static void gsmWalkPhoneJSONNode(id node,
             }
         }
     }
+    BOOL isPickStopDict = ([dict[@"type"] isKindOfClass:[NSString class]] && [[dict[@"type"] uppercaseString] containsString:@"PICK"]);
+    BOOL isDropStopDict = ([dict[@"type"] isKindOfClass:[NSString class]] && [[dict[@"type"] uppercaseString] containsString:@"DROP"]);
     if (st.bestPickupStatus.length == 0 &&
-        [dict[@"type"] isKindOfClass:[NSString class]] &&
-        [[dict[@"type"] uppercaseString] containsString:@"PICK"] &&
+        isPickStopDict &&
         [dict[@"status"] isKindOfClass:[NSString class]] &&
         [dict[@"status"] length] > 0) {
         st.bestPickupStatus = dict[@"status"];
@@ -325,13 +330,30 @@ static void gsmWalkPhoneJSONNode(id node,
                 if (st.findings.count < 8) {
                     [st.findings addObject:[NSString stringWithFormat:@"%@%@=%@", tagPrefix, fullPath, normPhone]];
                 }
-                if (!isDriverContext) {
+                if (isDriverContext) {
+                    if (![st.driverPhones containsObject:normPhone]) {
+                        [st.driverPhones addObject:normPhone];
+                    }
+                } else {
+                    if (st.customerPhone.length == 0 &&
+                        ([normPath containsString:@"customer"] || [normPath containsString:@"passenger"] || [normPath containsString:@"client"])) {
+                        st.customerPhone = normPhone;
+                    }
+                    if (st.pickupPhone.length == 0 &&
+                        (isPickStopDict || [normPath containsString:@"path[0]"] || [normPath containsString:@"sender"] || [normPath containsString:@"pickup"] || [normPath containsString:@"merchant"])) {
+                        st.pickupPhone = normPhone;
+                    }
+                    if (st.dropoffPhone.length == 0 &&
+                        (isDropStopDict || [normPath containsString:@"path[1]"] || [normPath containsString:@"receiver"] || [normPath containsString:@"recipient"] || [normPath containsString:@"dropoff"])) {
+                        st.dropoffPhone = normPhone;
+                    }
+
                     NSInteger prio = 50;
                     if ([normPath containsString:@"customer"] || [normPath containsString:@"passenger"] || [normPath containsString:@"client"]) {
                         prio = 100;
-                    } else if ([normPath containsString:@"receiver"] || [normPath containsString:@"recipient"] || [normPath containsString:@"dropoff"]) {
+                    } else if ([normPath containsString:@"receiver"] || [normPath containsString:@"recipient"] || [normPath containsString:@"dropoff"] || isDropStopDict || [normPath containsString:@"path[1]"]) {
                         prio = 85;
-                    } else if ([normPath containsString:@"sender"] || [normPath containsString:@"pickup"] || [normPath containsString:@"merchant"]) {
+                    } else if ([normPath containsString:@"sender"] || [normPath containsString:@"pickup"] || [normPath containsString:@"merchant"] || isPickStopDict || [normPath containsString:@"path[0]"]) {
                         prio = 75;
                     } else if ([normPath containsString:@"user"]) {
                         prio = 65;
@@ -402,6 +424,7 @@ static void gsmWalkPhoneJSONNode(id node,
     NSMutableSet<NSString *> *_seenPhoneProbeKeys;
     NSMutableArray<NSString *> *_seenPhoneProbeLRU;
     NSMutableArray<GSMPhoneProbeEvent *> *_pendingPhoneProbes;
+    NSMutableSet<NSString *> *_knownDriverPhones;
 }
 
 + (instancetype)sharedSniffer {
@@ -441,6 +464,7 @@ static void gsmWalkPhoneJSONNode(id node,
         _seenPhoneProbeKeys   = [NSMutableSet setWithCapacity:128];
         _seenPhoneProbeLRU    = [NSMutableArray arrayWithCapacity:128];
         _pendingPhoneProbes   = [NSMutableArray arrayWithCapacity:16];
+        _knownDriverPhones    = [NSMutableSet setWithCapacity:8];
     }
     return self;
 }
@@ -1662,9 +1686,19 @@ static void gsmWalkPhoneJSONNode(id node,
         }
     }
 
-    // 3. v5.6.12: Passive MDStorage customer_phone_number / customer_* probe from vn.gsm.md UserDefaults
-    // Strictly excludes driver's own LocalPreferences.phoneNumber so only customer/order fields are inspected.
+    // 3. v5.6.14: Learn driver's own login phone from LocalPreferences (phoneNumber / driver_phone) into _knownDriverPhones
+    // and probe MDStorage customer_phone_number / customer_* keys without ever leaking driver's own phone.
     if (mergedPrefsForPhone.count > 0) {
+        for (NSString *drvKey in @[@"phoneNumber", @"phone_number", @"driver_phone", @"driverPhone", @"user_phone"]) {
+            id dv = mergedPrefsForPhone[drvKey];
+            if ([dv isKindOfClass:[NSString class]]) {
+                BOOL msk = NO;
+                NSString *dn = [GSMOrderPayloadSniffer normalizeVNPhoneNumber:(NSString *)dv outIsMasked:&msk];
+                if (dn.length >= 9) {
+                    [_knownDriverPhones addObject:dn];
+                }
+            }
+        }
         NSDictionary *custOnlyPrefs = [GSMOrderPayloadSniffer extractCustomerScopedPreferencesFromDictionary:mergedPrefsForPhone];
         if (custOnlyPrefs.count > 0) {
             GSMPhoneProbeEvent *prefEv = [GSMOrderPayloadSniffer extractPhoneProbeFromJSONDictionary:custOnlyPrefs sourceTag:@"Prefs"];
@@ -1832,7 +1866,11 @@ static void gsmWalkPhoneJSONNode(id node,
     st.findings = [NSMutableArray arrayWithCapacity:6];
     st.keyNames = [NSMutableArray arrayWithCapacity:8];
     st.seenKeys = [NSMutableSet setWithCapacity:8];
+    st.driverPhones = [NSMutableArray arrayWithCapacity:2];
     st.bestPhone = @"";
+    st.customerPhone = @"";
+    st.pickupPhone = @"";
+    st.dropoffPhone = @"";
     st.bestPriority = -1000;
     st.bestOrderId = @"";
     st.bestStatus = @"";
@@ -1851,10 +1889,41 @@ static void gsmWalkPhoneJSONNode(id node,
     ev.serviceDisplayName = st.bestService.length > 0 ? st.bestService : @"StandaloneJSON";
     ev.customerName = st.bestCustomerName ?: @"";
     ev.primaryNormalizedPhone = st.bestPhone ?: @"";
+    ev.customerPhone = st.customerPhone ?: @"";
+    ev.pickupPhone = st.pickupPhone ?: @"";
+    ev.dropoffPhone = st.dropoffPhone ?: @"";
+    ev.driverPhones = [st.driverPhones copy];
     ev.phoneFindings = [st.findings copy];
     ev.phoneKeyNames = [st.keyNames copy];
     ev.sniffSourceTag = sourceTag ?: @"WAL";
     return ev;
+}
+
++ (BOOL)isDriverProfilePhoneProbe:(GSMPhoneProbeEvent *)ev {
+    if (!ev) return NO;
+    if (ev.orderId.length == 26) return NO;
+    NSString *uSt = [ev.orderStatus ?: @"" uppercaseString];
+    if ([uSt isEqualToString:@"ONLINE"] || [uSt isEqualToString:@"OFFLINE"] ||
+        [uSt isEqualToString:@"BUSY"] || [uSt isEqualToString:@"IDLE"] || [uSt isEqualToString:@"ACTIVE"]) {
+        return YES;
+    }
+    if ([ev.serviceDisplayName isEqualToString:@"StandaloneJSON"] && ev.phoneFindings.count > 0) {
+        BOOL hasOrderOrCustomerContext = NO;
+        for (NSString *f in ev.phoneFindings) {
+            NSString *lf = [f lowercaseString];
+            if ([lf containsString:@"customer"] || [lf containsString:@"passenger"] ||
+                [lf containsString:@"path["] || [lf containsString:@"sender"] ||
+                [lf containsString:@"receiver"] || [lf containsString:@"recipient"] ||
+                [lf containsString:@"order"]) {
+                hasOrderOrCustomerContext = YES;
+                break;
+            }
+        }
+        if (!hasOrderOrCustomerContext) {
+            return YES;
+        }
+    }
+    return NO;
 }
 
 - (void)setPhoneProbeHandler:(void (^)(GSMPhoneProbeEvent *event))handler {
@@ -1864,17 +1933,47 @@ static void gsmWalkPhoneJSONNode(id node,
 }
 
 - (void)queuePhoneProbeLockedIfNeeded:(GSMPhoneProbeEvent *)ev {
-    if (!ev || !_phoneProbeHandler) return;
-    if (ev.orderId.length == 0 && ev.phoneKeyNames.count == 0 && ev.primaryNormalizedPhone.length == 0) {
+    if (!ev) return;
+
+    // 1. Always learn every [DRV] driver phone into _knownDriverPhones (even before handler checks!)
+    for (NSString *dp in ev.driverPhones) {
+        if (dp.length >= 9) {
+            [_knownDriverPhones addObject:dp];
+        }
+    }
+
+    // 2. Drop driver-own profile JSONs (e.g. st=ONLINE, data.phone_number + phone_number_code, no orderId)
+    if ([GSMOrderPayloadSniffer isDriverProfilePhoneProbe:ev]) {
+        if (ev.primaryNormalizedPhone.length >= 9) {
+            [_knownDriverPhones addObject:ev.primaryNormalizedPhone];
+        }
         return;
     }
-    NSString *findingsSig = (ev.phoneFindings.count > 0) ? [ev.phoneFindings componentsJoinedByString:@","] : @"";
-    NSString *probeKey = [NSString stringWithFormat:@"%@|%@|%@|%@|%@",
+
+    // 3. Strip any phone matching _knownDriverPhones from customer/pickup/dropoff/primary slots
+    if (_knownDriverPhones.count > 0) {
+        if (ev.customerPhone.length > 0 && [_knownDriverPhones containsObject:ev.customerPhone]) ev.customerPhone = @"";
+        if (ev.pickupPhone.length > 0   && [_knownDriverPhones containsObject:ev.pickupPhone])   ev.pickupPhone   = @"";
+        if (ev.dropoffPhone.length > 0  && [_knownDriverPhones containsObject:ev.dropoffPhone])  ev.dropoffPhone  = @"";
+        if (ev.primaryNormalizedPhone.length > 0 && [_knownDriverPhones containsObject:ev.primaryNormalizedPhone]) {
+            if (ev.customerPhone.length >= 9)      ev.primaryNormalizedPhone = ev.customerPhone;
+            else if (ev.dropoffPhone.length >= 9)  ev.primaryNormalizedPhone = ev.dropoffPhone;
+            else if (ev.pickupPhone.length >= 9)   ev.primaryNormalizedPhone = ev.pickupPhone;
+            else                                   ev.primaryNormalizedPhone = @"";
+        }
+    }
+
+    if (!_phoneProbeHandler) return;
+    if (ev.orderId.length == 0 && ev.primaryNormalizedPhone.length == 0) {
+        return;
+    }
+    NSString *probeKey = [NSString stringWithFormat:@"%@|%@|%@|%@|%@|%@",
                           ev.orderId ?: @"",
                           ev.orderStatus ?: @"",
                           ev.pickupStatus ?: @"",
                           ev.primaryNormalizedPhone ?: @"",
-                          findingsSig];
+                          ev.pickupPhone ?: @"",
+                          ev.dropoffPhone ?: @""];
     if ([_seenPhoneProbeKeys containsObject:probeKey]) {
         return;
     }

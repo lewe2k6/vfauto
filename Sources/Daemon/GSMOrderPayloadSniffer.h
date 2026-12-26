@@ -71,6 +71,10 @@
 @property (nonatomic, copy)   NSString *pickupStatus;          // PICK UP stop status if present
 @property (nonatomic, copy)   NSString *customerName;          // Customer / passenger / pickup/dropoff contact label
 @property (nonatomic, copy)   NSString *primaryNormalizedPhone;// Callable VN local phone ("09..."), @"" if driver-only/masked/absent
+@property (nonatomic, copy)   NSString *customerPhone;         // data.customer.phone_number / passenger phone (if present)
+@property (nonatomic, copy)   NSString *pickupPhone;           // path[0] / PICK UP / sender phone (if present)
+@property (nonatomic, copy)   NSString *dropoffPhone;          // path[1] / DROP OFF / receiver phone (if present)
+@property (nonatomic, copy)   NSArray<NSString *> *driverPhones;  // Any [DRV] driver phone(s) seen in JSON (learned & excluded!)
 @property (nonatomic, copy)   NSArray<NSString *> *phoneFindings; // Formatted "keyPath=val" entries (customer, driver, masked, empty)
 @property (nonatomic, copy)   NSArray<NSString *> *phoneKeyNames; // Unique phone-related key names found in JSON
 @property (nonatomic, copy)   NSString *sniffSourceTag;        // "FSCache", "CacheWAL", "CacheDB", "RAMHeap"
@@ -137,6 +141,7 @@
 // Exposed for unit/self-test verification of JSON parsing, phone normalization, raw buffer extraction & ULID decoding
 + (NSString *)normalizeVNPhoneNumber:(NSString *)rawValue outIsMasked:(BOOL *)outIsMasked;
 + (NSDictionary *)extractCustomerScopedPreferencesFromDictionary:(NSDictionary *)rawPrefs;
++ (BOOL)isDriverProfilePhoneProbe:(GSMPhoneProbeEvent *)ev;
 + (GSMPhoneProbeEvent *)extractPhoneProbeFromJSONDictionary:(NSDictionary *)rootDict
                                                   sourceTag:(NSString *)sourceTag;
 + (BOOL)textIndicatesShopeeSellerOrBuyer:(NSString *)rawText;

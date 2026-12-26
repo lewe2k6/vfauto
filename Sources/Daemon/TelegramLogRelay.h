@@ -52,6 +52,16 @@
                                         sourceTag:(NSString *)sourceTag
                                         statusStr:(NSString *)statusStr
                                           timeStr:(NSString *)timeStr;
++ (NSString *)formatPhoneContactCardHTMLWithPrimaryPhone:(NSString *)primaryPhone
+                                           customerPhone:(NSString *)customerPhone
+                                             pickupPhone:(NSString *)pickupPhone
+                                            dropoffPhone:(NSString *)dropoffPhone
+                                               actorName:(NSString *)actorName
+                                            serviceTitle:(NSString *)serviceTitle
+                                                 orderId:(NSString *)orderId
+                                               sourceTag:(NSString *)sourceTag
+                                               statusStr:(NSString *)statusStr
+                                                 timeStr:(NSString *)timeStr;
 + (NSArray<NSString *> *)buildBatchedPreHTMLChunksFromLines:(NSArray<NSString *> *)lines
                                                maxChunkChars:(NSUInteger)maxChars;
 + (double)computeNextDelayWithLastSendEpoch:(double)lastSendEpoch

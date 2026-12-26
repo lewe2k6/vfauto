@@ -465,10 +465,10 @@ int main(int argc, const char *argv[]) {
                     elapsedOfflineMs);
 
         // ---------------------------------------------------------------------
-        // TEST 11: v5.6.13 Regression Guards — Food Pause 'NGHỈ 120s' & Active Trip 'TRONG CUỐC' Pill Rendering
+        // TEST 11: v5.6.14 Regression Guards — Food Pause 'NGHỈ 120s' & Active Trip 'TRONG CUỐC' Pill Rendering
         // ---------------------------------------------------------------------
-        ASSERT_TRUE([kCurrentDaemonVersion isEqualToString:@"5.6.13"],
-                    "kCurrentDaemonVersion must be 5.6.13 (got %s)", [kCurrentDaemonVersion UTF8String]);
+        ASSERT_TRUE([kCurrentDaemonVersion isEqualToString:@"5.6.14"],
+                    "kCurrentDaemonVersion must be 5.6.14 (got %s)", [kCurrentDaemonVersion UTF8String]);
         CGImageRef imgPause = [StealthStatusPillHUD createPillBitmapWithText:@"NGHỈ 120s"
                                                                    isCompact:YES
                                                                        bgRed:0.15 bgGreen:0.10 bgBlue:0.03 bgAlpha:0.91
@@ -2306,6 +2306,75 @@ int main(int argc, const char *argv[]) {
         ASSERT_TRUE(binPhones.count == 1 && [binPhones.firstObject isEqualToString:@"0976543210"],
                     "30E: Raw binary customer_phone_number must normalize to 0976543210 (got %lu: %s)",
                     (unsigned long)binPhones.count, [binPhones.firstObject ?: @"" UTF8String]);
+
+        // =====================================================================
+        // TEST 31: v5.6.14 Driver ONLINE Self-Phone Exclusion & Express Dual Sender/Receiver Card
+        // =====================================================================
+        GSMOrderPayloadSniffer *drvGuardSniff = [[GSMOrderPayloadSniffer alloc] init];
+        NSMutableArray<GSMPhoneProbeEvent *> *drvGuardEvs = [NSMutableArray array];
+        [drvGuardSniff setPhoneProbeHandler:^(GSMPhoneProbeEvent *ev) {
+            if (ev) [drvGuardEvs addObject:ev];
+        }];
+
+        // 31A: Driver profile st=ONLINE JSON (real CacheWAL shape: data.phone_number + phone_number_code, no orderId) -> MUST DROP!
+        NSString *wal31Path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"test_driver_online_v5614.wal"];
+        NSString *wal31Body = @"HDR\x01\x02{\"data\":{\"status\":\"ONLINE\",\"phone_number\":\"0898836336\",\"phone_number_code\":\"+84\"}}MID\x01\x02"
+                              @"{\"data\":{\"id\":\"01KZZZZZZZAAABBBCCCDDD31B1\",\"status\":\"IN_PROCESS\","
+                              @"\"service\":{\"display_name\":\"Green Express Instant\",\"service_type\":\"EXPRESS-ONDEMAND\"},"
+                              @"\"fee\":{\"total_fee\":35000,\"total_pay\":35000},"
+                              @"\"driver\":{\"phone_number\":\"0898836336\"},"
+                              @"\"customer\":{\"phone_number\":\"0911222333\"},"
+                              @"\"path\":[{\"type\":\"PICK UP\",\"status\":\"ARRIVING\",\"phone_number\":\"0911222333\"},"
+                              @"{\"type\":\"DROP OFF\",\"status\":\"CREATED\",\"phone_number\":\"0988777666\"}]}}END";
+        [wal31Body writeToFile:wal31Path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        NSMutableArray<GSMSniffedOrder *> *cands31 = [NSMutableArray array];
+        [drvGuardSniff scanFileTailAtPath:wal31Path maxAgeSec:60.0 nowEpoch:[[NSDate date] timeIntervalSince1970] targetULIDs:@[] sourceTag:@"CacheWAL" intoCandidates:cands31];
+        [drvGuardSniff flushPendingPhoneProbes];
+        [[NSFileManager defaultManager] removeItemAtPath:wal31Path error:nil];
+
+        BOOL sawDriverSelfPhone = NO;
+        GSMPhoneProbeEvent *expressEv = nil;
+        for (GSMPhoneProbeEvent *e in drvGuardEvs) {
+            if ([e.primaryNormalizedPhone isEqualToString:@"0898836336"]) sawDriverSelfPhone = YES;
+            if ([e.orderId isEqualToString:@"01KZZZZZZZAAABBBCCCDDD31B1"]) expressEv = e;
+        }
+        ASSERT_TRUE(!sawDriverSelfPhone && expressEv != nil &&
+                    [expressEv.pickupPhone isEqualToString:@"0911222333"] &&
+                    [expressEv.dropoffPhone isEqualToString:@"0988777666"] &&
+                    [expressEv.customerPhone isEqualToString:@"0911222333"],
+                    "31A/B: Driver ONLINE self-phone (0898836336) must be blocked; Express pickup (0911222333) & dropoff (0988777666) must both extract cleanly");
+
+        // 31B-2: Dual sender/receiver Express card must show BOTH numbers as plain tappable lines
+        NSString *dualCard = [TelegramLogRelay formatPhoneContactCardHTMLWithPrimaryPhone:expressEv.primaryNormalizedPhone
+                                                                            customerPhone:expressEv.customerPhone
+                                                                              pickupPhone:expressEv.pickupPhone
+                                                                             dropoffPhone:expressEv.dropoffPhone
+                                                                                actorName:@""
+                                                                             serviceTitle:@"Green Express Instant"
+                                                                                  orderId:expressEv.orderId
+                                                                                sourceTag:@"FSCache"
+                                                                                statusStr:@"IN_PROCESS/ARRIVING"
+                                                                                  timeStr:@"19:23:29"];
+        ASSERT_TRUE([dualCard containsString:@"🟢 Lấy hàng (Gửi): 0911222333"] &&
+                    [dualCard containsString:@"🔵 Giao hàng (Nhận): 0988777666"] &&
+                    ![dualCard containsString:@"0898836336"],
+                    "31B-2: Dual Express Telegram card must format both sender & receiver phones outside code tags");
+
+        // 31C: Identical customer/pickup/dropoff phone must collapse to 1 single clean line
+        NSString *singleCard = [TelegramLogRelay formatPhoneContactCardHTMLWithPrimaryPhone:@"0962611940"
+                                                                              customerPhone:@"0962611940"
+                                                                                pickupPhone:@"0962611940"
+                                                                               dropoffPhone:@"0962611940"
+                                                                                  actorName:@""
+                                                                               serviceTitle:@"Green Express Instant"
+                                                                                    orderId:@"01KZZZZZZZAAABBBCCCDDD31C1"
+                                                                                  sourceTag:@"FSCache"
+                                                                                  statusStr:@"ASSIGNED/ARRIVING"
+                                                                                    timeStr:@"19:23:29"];
+        ASSERT_TRUE([singleCard containsString:@"☎️ 0962611940"] &&
+                    ![singleCard containsString:@"Lấy hàng (Gửi)"] &&
+                    ![singleCard containsString:@"Giao hàng (Nhận)"],
+                    "31C: Identical customer/pickup/dropoff phones must collapse into 1 clean tappable line");
 
         printf("==> Verification Suite Complete: %d passed, %d failed.\n", gPasses, gFailures);
         return (gFailures == 0) ? 0 : 1;
