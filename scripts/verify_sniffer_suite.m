@@ -2135,7 +2135,7 @@ int main(int argc, const char *argv[]) {
             if (event) [capturedPhones addObject:event];
         }];
         NSString *wal28Path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"test_phone_pass1d_v568.wal"];
-        NSString *wal28Body = @"BINARY_HDR\x00\x01{\"code\":0,\"data\":{\"order_id\":\"01KZZZZZZZAAABBBCCCDDD28C1\",\"status\":\"PICKING_UP\",\"customer_name\":\"Chi Lan\",\"phone_number_code\":\"+84\",\"customerPhoneNumber\":\"911223344\"}}TAIL_PAD";
+        NSString *wal28Body = @"BINARY_HDR\x01\x02{\"code\":0,\"data\":{\"order_id\":\"01KZZZZZZZAAABBBCCCDDD28C1\",\"status\":\"PICKING_UP\",\"customer_name\":\"Chi Lan\",\"phone_number_code\":\"+84\",\"customerPhoneNumber\":\"911223344\"}}TAIL_PAD";
         [wal28Body writeToFile:wal28Path atomically:YES encoding:NSUTF8StringEncoding error:nil];
         NSMutableArray<GSMSniffedOrder *> *unusedCands = [NSMutableArray array];
         [phoneSniff scanFileTailAtPath:wal28Path

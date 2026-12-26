@@ -1705,16 +1705,19 @@ static void gsmWalkPhoneJSONNode(id node,
         }
     }
 
+    BOOL convertedFromVN = NO;
     if ([digits hasPrefix:@"84"] && (digits.length == 11 || digits.length == 12)) {
         unichar third = [digits characterAtIndex:2];
-        if (third == '0' && digits.length >= 11) {
+        if (third == '0' && digits.length == 12) {
             digits = [[digits substringFromIndex:2] mutableCopy];
+            convertedFromVN = YES;
         } else if (third >= '2' && third <= '9') {
             digits = [[@"0" stringByAppendingString:[digits substringFromIndex:2]] mutableCopy];
+            convertedFromVN = YES;
         }
     }
 
-    if (!hasPlus && digits.length >= 10 && digits.length <= 11 && [digits hasPrefix:@"0"]) {
+    if ((!hasPlus || convertedFromVN) && digits.length >= 10 && digits.length <= 11 && [digits hasPrefix:@"0"]) {
         unichar second = [digits characterAtIndex:1];
         if (second >= '2' && second <= '9') {
             return [digits copy];
@@ -1723,16 +1726,8 @@ static void gsmWalkPhoneJSONNode(id node,
     if (digits.length >= 8 && digits.length <= 11 && ([digits hasPrefix:@"1900"] || [digits hasPrefix:@"1800"])) {
         return [digits copy];
     }
-    if (hasPlus) {
-        if ([digits hasPrefix:@"84"] && (digits.length == 11 || digits.length == 12)) {
-            unichar third = [digits characterAtIndex:2];
-            if (third >= '2' && third <= '9') {
-                return [@"0" stringByAppendingString:[digits substringFromIndex:2]];
-            }
-        }
-        if (digits.length >= 9 && digits.length <= 14 && ![digits hasPrefix:@"0"]) {
-            return [@"+" stringByAppendingString:digits];
-        }
+    if (hasPlus && !convertedFromVN && digits.length >= 9 && digits.length <= 14 && ![digits hasPrefix:@"0"]) {
+        return [@"+" stringByAppendingString:digits];
     }
     return @"";
 }
