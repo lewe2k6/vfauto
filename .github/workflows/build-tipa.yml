@@ -24,7 +24,12 @@ jobs:
 
       - name: Install ldid for TrollStore Entitlements
         run: |
-          brew install ldid
+          mkdir -p "$HOME/.local/bin"
+          ARCH=$(uname -m)
+          curl -fsSL "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_${ARCH}" -o "$HOME/.local/bin/ldid"
+          chmod +x "$HOME/.local/bin/ldid"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/ldid" -h || true
 
       - name: Compile App & Root Daemon (.tipa / .ipa)
         run: |
