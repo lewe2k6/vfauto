@@ -62,9 +62,9 @@ jobs:
       - name: Publish Direct Download Release for Safari iPhone
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v5.6.9-ts
-          name: "Pin & Nhiệt Độ v5.6.9 (Hardening Audit: Chống Rớt Log Telegram 429, Fix ntfy 429/DNS, Chống SĐT Cũ WAL & Thread-Safe GiaGoc)"
-          body: "Tổng rà soát & sửa lỗi toàn hệ thống v5.6.9: (1) pind: chống đẩy nhầm SĐT đơn cũ tồn trong Cache.db-wal (>45p hoặc cũ hơn đơn mới nhất); (2) TelegramLogRelay: bảo vệ không cắt gãy ký tự HTML (&amp;) / Emoji UTF-16 & tự xếp hàng gửi lại batch log khi gặp Telegram HTTP 429; (3) TSUtil: xử lý chuẩn ntfy.sh HTTP 429 (ngắt retry DNS giả, ưu tiên Bark 0.2s) & chống crash NSNull khi đọc JSON config; (4) GiaGocLive: đồng bộ khóa thread-safe giữa kqueue và vòng lặp chính; (5) Web map.html: tự giãn nhịp kết nối ntfy khi gặp 429."
+          tag_name: v5.6.10-ts
+          name: "Pin & Nhiệt Độ v5.6.10 (Gửi SĐT Khách Dạng Bấm Gọi Trực Tiếp Trong Telegram — Không Đẩy Bark)"
+          body: "Cập nhật v5.6.10: (1) Bỏ hoàn toàn đẩy SĐT qua Bark để không làm phiền; (2) Gửi trực tiếp SĐT khách dạng số thường (ngoài thẻ code/pre) trong cả Thẻ Đơn Telegram và thẻ SĐT Khách riêng để Telegram iPhone 16 tự tô xanh cho tài xế chủ động chạm gọi bằng SIM khi cần; (3) Giữ nguyên dòng log chẩn đoán [PHONE-DIAG] trong Full Log Telegram cùng toàn bộ các bản vá ổn định từ v5.6.9."
           prerelease: false
           files: |
             build/PinNhietDo_TS.tipa

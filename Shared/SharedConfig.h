@@ -7,7 +7,7 @@
 #ifdef MAP_RELAY_STANDALONE
 #define kAppBundleID            @"com.vn.utility.maprelay"
 #define kAppBundleFolderName    @"BanMapXanh.app"
-#define kCurrentDaemonVersion   @"5.6.9"
+#define kCurrentDaemonVersion   @"5.6.10"
 #define kConfigPlistPath        @"/var/mobile/Library/Preferences/com.vn.utility.maprelay.plist"
 #define kRuntimeStatePath       @"/var/mobile/Library/Preferences/com.vn.utility.maprelay.state.plist"
 #define kMapRelayQueuePath      @"/var/mobile/Library/Preferences/com.vn.utility.maprelay.maprelay.plist"
@@ -30,7 +30,7 @@
 #else
 #define kAppBundleID            @"com.vn.utility.batterycheck"
 #define kAppBundleFolderName    @"PinNhietDo.app"
-#define kCurrentDaemonVersion   @"5.6.9"
+#define kCurrentDaemonVersion   @"5.6.10"
 #define kConfigPlistPath        @"/var/mobile/Library/Preferences/com.vn.utility.batterycheck.plist"
 #define kRuntimeStatePath       @"/var/mobile/Library/Preferences/com.vn.utility.batterycheck.state.plist"
 #define kMapRelayQueuePath      @"/var/mobile/Library/Preferences/com.vn.utility.batterycheck.maprelay.plist"
@@ -172,7 +172,6 @@ typedef NS_ENUM(NSInteger, ARRecoveryTier) {
 @property (nonatomic, copy)   NSString *mapRelayTopic;         // Unique secret channel code (e.g. vf-map-8a92k1)
 @property (nonatomic, copy)   NSString *mapRelayBarkKey;       // Optional Bark device key / URL for 0.2s instant iOS APNs push
 @property (nonatomic, assign) BOOL mapRelayReturnToDriver;     // Default YES (bounce right back to Xanh SM)
-@property (nonatomic, assign) BOOL autoRelayPhoneToBark;       // Default YES (push extracted customer phone tel:// to Bark iPhone 16)
 
 // 3B. Full Daily Logging & Rate-Limit-Safe Telegram Sync (v5.6.4)
 @property (nonatomic, assign) BOOL telegramLogEnabled;         // Default NO
@@ -396,11 +395,6 @@ void dispatchMapRelayPayloadAsync(double lat,
                                   NSString *sourceTag,
                                   FilterConfig *config,
                                   void (^completion)(BOOL ok, NSString *detail));
-void dispatchPhoneCallBarkRelayAsync(NSString *normalizedPhone,
-                                     NSString *actorLabel,
-                                     NSString *serviceTitle,
-                                     NSString *orderId,
-                                     FilterConfig *config);
 BOOL enqueueAndTriggerMapRelayFromURLString(NSString *rawInput,
                                             NSString *sourceTag,
                                             BOOL allowReturnToDriver,

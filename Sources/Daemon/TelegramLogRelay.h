@@ -17,6 +17,9 @@
 // Enqueue a structured order decision card (ACCEPT / REJECT / HOLD_50 / AR_ACCEPT)
 - (void)enqueueOrderCardRecord:(NSDictionary *)recordDict;
 
+// Enqueue a clickable customer phone card (outside <pre>/<code> so Telegram iOS auto-links tap-to-call)
+- (void)enqueuePhoneContactCardHTML:(NSString *)cardHTML;
+
 // Force-flush pending batch asynchronously (e.g. before daemon shutdown or 00:00 rollover)
 - (void)flushNow;
 
@@ -42,6 +45,13 @@
 + (NSString *)escapeHTML:(NSString *)raw;
 + (NSString *)cleanOCRAddressText:(NSString *)raw;
 + (NSString *)formatOrderCardHTMLFromRecord:(NSDictionary *)rec;
++ (NSString *)formatPhoneContactCardHTMLWithPhone:(NSString *)phone
+                                        actorName:(NSString *)actorName
+                                     serviceTitle:(NSString *)serviceTitle
+                                          orderId:(NSString *)orderId
+                                        sourceTag:(NSString *)sourceTag
+                                        statusStr:(NSString *)statusStr
+                                          timeStr:(NSString *)timeStr;
 + (NSArray<NSString *> *)buildBatchedPreHTMLChunksFromLines:(NSArray<NSString *> *)lines
                                                maxChunkChars:(NSUInteger)maxChars;
 + (double)computeNextDelayWithLastSendEpoch:(double)lastSendEpoch

@@ -679,6 +679,9 @@ static void recordStructuredOrderAndSyncTelegram(ScreenAnalysis *ana,
         @"pickupAddr": pAddr,
         @"dropoffName": dName,
         @"dropoffAddr": dAddr,
+        @"customerPhone": (sn && sn.phoneProbeEvent && sn.phoneProbeEvent.primaryNormalizedPhone.length >= 8)
+            ? sn.phoneProbeEvent.primaryNormalizedPhone
+            : @"",
         @"notes": (sn && sn.allNotesCombined) ? sn.allNotesCombined : @"",
         @"partnerId": (sn && sn.partnerId) ? sn.partnerId : @"",
         @"partnerTripId": (sn && sn.partnerTripId) ? sn.partnerTripId : @"",
@@ -1720,10 +1723,10 @@ static int runWorkerMain(void) {
             notify_post(kNotifyStatsUpdated);
         }];
 
-        // Passive Customer Phone / Contact Telemetry Probe -> Telegram Full Log + instant Bark tel:// relay
-        NSLock *phoneBarkLock = [[NSLock alloc] init];
-        NSMutableSet<NSString *> *sentBarkPhoneSet = [NSMutableSet setWithCapacity:32];
-        NSMutableArray<NSString *> *sentBarkPhoneLRU = [NSMutableArray arrayWithCapacity:32];
+        // Passive Customer Phone / Contact Telemetry Probe -> Telegram Full Log + clickable Telegram SĐT card (no Bark push)
+        NSLock *phoneTgLock = [[NSLock alloc] init];
+        NSMutableSet<NSString *> *sentTgPhoneSet = [NSMutableSet setWithCapacity:32];
+        NSMutableArray<NSString *> *sentTgPhoneLRU = [NSMutableArray arrayWithCapacity:32];
         __block NSString *latestAcceptedOrderIdForPhone = @"";
         __block NSString *newestPhoneOrderIdSeen = @"";
 
@@ -1737,7 +1740,7 @@ static int runWorkerMain(void) {
                                ev.pickupStatus.length > 0 ? ev.pickupStatus : @"?"];
             NSString *svcStr = ev.serviceDisplayName.length > 0 ? ev.serviceDisplayName : @"Xanh SM";
             NSString *phonePart = (ev.primaryNormalizedPhone.length > 0)
-                ? [NSString stringWithFormat:@"GỌI=%@", ev.primaryNormalizedPhone]
+                ? [NSString stringWithFormat:@"SĐT=%@", ev.primaryNormalizedPhone]
                 : @"SĐT=(KHÔNG CÓ)";
             NSMutableArray<NSString *> *previewFindings = [NSMutableArray arrayWithCapacity:4];
             for (NSString *item in ev.phoneFindings) {
@@ -1767,7 +1770,7 @@ static int runWorkerMain(void) {
                                [uStatus containsString:@"REJECT"]);
             if (isTerminal) return;
 
-            [phoneBarkLock lock];
+            [phoneTgLock lock];
             BOOL matchesAcceptedId = (ev.orderId.length == 26 && [latestAcceptedOrderIdForPhone isEqualToString:ev.orderId]);
             BOOL isOlderThanNewest = NO;
             if (ev.orderId.length == 26) {
@@ -1777,9 +1780,9 @@ static int runWorkerMain(void) {
                     newestPhoneOrderIdSeen = [ev.orderId copy];
                 }
             }
-            [phoneBarkLock unlock];
+            [phoneTgLock unlock];
 
-            // Guard against stale historical IN_PROCESS records sitting in Cache.db-wal from hours earlier
+            // Guard against stale historical records sitting in Cache.db-wal from earlier hours
             if (ev.orderId.length == 26 && !matchesAcceptedId) {
                 double ulidEpoch = [GSMOrderPayloadSniffer decodeULIDTimestampEpoch:ev.orderId];
                 double nowWall   = [[NSDate date] timeIntervalSince1970];
@@ -1788,50 +1791,43 @@ static int runWorkerMain(void) {
                 }
             }
 
-            BOOL isActivePostAcceptStatus = ([uStatus isEqualToString:@"IN_PROCESS"] ||
-                                             [uStatus isEqualToString:@"IN_PROGRESS"] ||
-                                             [uStatus isEqualToString:@"ACCEPTED"] ||
-                                             [uStatus isEqualToString:@"PICKING_UP"] ||
-                                             [uStatus isEqualToString:@"PICKED_UP"] ||
-                                             [uStatus isEqualToString:@"ARRIVING"] ||
-                                             [uStatus isEqualToString:@"ARRIVED"] ||
-                                             [uStatus isEqualToString:@"STARTED"] ||
-                                             [uStatus isEqualToString:@"ON_THE_WAY"] ||
-                                             [uStatus isEqualToString:@"DELIVERING"] ||
-                                             [uStatus isEqualToString:@"CONFIRMED"]);
-            BOOL isStandaloneCallPayload = (ev.orderId.length == 0);
-            if (!(isActivePostAcceptStatus || matchesAcceptedId || isStandaloneCallPayload)) {
-                return;
-            }
-
-            FilterConfig *latestCfg = [FilterConfig loadFromDisk];
-            if (!latestCfg.autoRelayPhoneToBark || sanitizeBarkKeyOrURL(latestCfg.mapRelayBarkKey).length < 6) {
-                return;
-            }
-
             NSString *dedupeKey = [NSString stringWithFormat:@"%@|%@", ev.orderId ?: @"", ev.primaryNormalizedPhone];
-            BOOL shouldSend = NO;
-            [phoneBarkLock lock];
-            if (![sentBarkPhoneSet containsObject:dedupeKey]) {
-                shouldSend = YES;
-                if (sentBarkPhoneLRU.count >= 64) {
-                    NSString *oldest = sentBarkPhoneLRU.firstObject;
+            BOOL shouldSendCard = NO;
+            [phoneTgLock lock];
+            if (![sentTgPhoneSet containsObject:dedupeKey]) {
+                shouldSendCard = YES;
+                if (sentTgPhoneLRU.count >= 64) {
+                    NSString *oldest = sentTgPhoneLRU.firstObject;
                     if (oldest) {
-                        [sentBarkPhoneSet removeObject:oldest];
-                        [sentBarkPhoneLRU removeObjectAtIndex:0];
+                        [sentTgPhoneSet removeObject:oldest];
+                        [sentTgPhoneLRU removeObjectAtIndex:0];
                     }
                 }
-                [sentBarkPhoneSet addObject:dedupeKey];
-                [sentBarkPhoneLRU addObject:dedupeKey];
+                [sentTgPhoneSet addObject:dedupeKey];
+                [sentTgPhoneLRU addObject:dedupeKey];
             }
-            [phoneBarkLock unlock];
+            [phoneTgLock unlock];
 
-            if (shouldSend) {
-                dispatchPhoneCallBarkRelayAsync(ev.primaryNormalizedPhone,
-                                                ev.customerName,
-                                                svcStr,
-                                                ev.orderId,
-                                                latestCfg);
+            if (shouldSendCard) {
+                static NSDateFormatter *sPhoneTF = nil;
+                static dispatch_once_t ptfOnce;
+                dispatch_once(&ptfOnce, ^{
+                    sPhoneTF = [[NSDateFormatter alloc] init];
+                    sPhoneTF.dateFormat = @"HH:mm:ss";
+                });
+                [phoneTgLock lock];
+                sPhoneTF.timeZone = [NSTimeZone systemTimeZone] ?: [NSTimeZone timeZoneForSecondsFromGMT:(7 * 3600)];
+                NSString *tStr = [sPhoneTF stringFromDate:[NSDate date]] ?: @"";
+                [phoneTgLock unlock];
+
+                NSString *cardHTML = [TelegramLogRelay formatPhoneContactCardHTMLWithPhone:ev.primaryNormalizedPhone
+                                                                                 actorName:ev.customerName
+                                                                              serviceTitle:svcStr
+                                                                                   orderId:ev.orderId
+                                                                                 sourceTag:ev.sniffSourceTag
+                                                                                 statusStr:stStr
+                                                                                   timeStr:tStr];
+                [[TelegramLogRelay sharedRelay] enqueuePhoneContactCardHTML:cardHTML];
             }
         }];
 
@@ -2675,9 +2671,9 @@ static int runWorkerMain(void) {
                                 }
                                 if (ana.sniffedOrderId.length > 0) {
                                     if (isAccept) {
-                                        [phoneBarkLock lock];
+                                        [phoneTgLock lock];
                                         latestAcceptedOrderIdForPhone = [ana.sniffedOrderId copy];
-                                        [phoneBarkLock unlock];
+                                        [phoneTgLock unlock];
                                     }
                                     if (confirmedGone) {
                                         [[GSMOrderPayloadSniffer sharedSniffer] markOrderHandled:ana.sniffedOrderId];

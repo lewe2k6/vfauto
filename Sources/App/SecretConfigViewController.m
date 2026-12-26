@@ -86,7 +86,6 @@
     UILabel     *_lblGmapsStatus;
     UISwitch    *_swMapRelay;
     UISwitch    *_swMapReturn;
-    UISwitch    *_swAutoPhoneBark;
 
     // Card 6: Full Daily Log & Rate-Limit-Safe Telegram Sync
     UISwitch           *_swTelegramLog;
@@ -1082,11 +1081,6 @@
     [barkRow addArrangedSubview:pullBarkBtn];
     [sec3 addArrangedSubview:barkRow];
 
-    _swAutoPhoneBark = [self addSwitchRowTo:sec3
-                                      title:@"Tự Đẩy SĐT Khách Sang Bark (iPhone 16)"
-                                   subtitle:@"Tự log full key SĐT từ Cache Xanh SM về Telegram & đẩy 1 chạm tel:// sang máy gắn SIM khi có số"
-                                     action:@selector(generalControlChanged)];
-
     // --- CARD 4: 4 COORDINATES & SCREENSHOT PICKER ---
     UIStackView *sec4 = nil;
     [self makeCardWithTitle:@"4. Tinh Chỉnh 4 Tọa Độ & Kéo Hồng Tâm" addTo:_stackView outBody:&sec4];
@@ -1289,7 +1283,6 @@
 
     _swMapRelay.on      = _cfg.mapRelayEnabled;
     _swMapReturn.on     = _cfg.mapRelayReturnToDriver;
-    _swAutoPhoneBark.on = _cfg.autoRelayPhoneToBark;
     _swTelegramLog.on   = _cfg.telegramLogEnabled;
     _segTelegramMode.selectedSegmentIndex = (_cfg.telegramLogMode == 0) ? 0 : 1;
     _swTelegramAutoDailyFile.on = _cfg.telegramAutoSendDailyFile;
@@ -1488,10 +1481,7 @@
 
     NSString *cleanBark = sanitizeBarkKeyOrURL(_cfg.mapRelayBarkKey);
     if (cleanBark.length >= 6) {
-        NSString *phoneRelayHint = _cfg.autoRelayPhoneToBark
-            ? @"Bật tự đẩy SĐT khách (tel://) khi Cache có số!"
-            : @"Đang chỉ đẩy Map (Tự đẩy SĐT khách đang TẮT)";
-        _lblBarkStatus.text = [NSString stringWithFormat:@"● BARK IPHONE (NỔ 0.2 GIÂY): ĐÃ BẬT\nKey/Endpoint: %@ — %@\nChạm thông báo Bark trên iPhone 16 để mở Map hoặc Gọi ngay!", cleanBark, phoneRelayHint];
+        _lblBarkStatus.text = [NSString stringWithFormat:@"● BARK IPHONE (NỔ 0.2 GIÂY): ĐÃ BẬT\nKey/Endpoint: %@ — Chạm thông báo Bark trên iPhone 2 sẽ nhảy thẳng vào app Google Maps!", cleanBark];
         _lblBarkStatus.textColor = [UIColor systemGreenColor];
     } else {
         _lblBarkStatus.text = @"○ Bark iPhone (Thông báo nổ 0.2s): Chưa gắn Key\n(Nếu máy nhận Map là iPhone: Cài app 'Bark' trên App Store -> Copy link trong Bark -> Dán vào đây hoặc gửi từ trang Map Máy 2 sang)";
@@ -1591,7 +1581,6 @@
     _cfg.autoKillAndRelaunchApp = _swAutoKill.isOn;
     _cfg.mapRelayEnabled        = _swMapRelay.isOn;
     _cfg.mapRelayReturnToDriver = _swMapReturn.isOn;
-    _cfg.autoRelayPhoneToBark   = _swAutoPhoneBark.isOn;
     _cfg.telegramLogEnabled        = _swTelegramLog.isOn;
     _cfg.telegramLogMode           = (_segTelegramMode.selectedSegmentIndex == 0) ? 0 : 1;
     _cfg.telegramAutoSendDailyFile = _swTelegramAutoDailyFile.isOn;

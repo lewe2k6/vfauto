@@ -31,7 +31,6 @@
         _express2HShopeeNightStartMin   = 1200;
         _express2HShopeeNightEndMin     = 480;
         _mapRelayReturnToDriver         = YES;
-        _autoRelayPhoneToBark           = YES;
         _telegramLogEnabled             = NO;
         _telegramBotToken               = @"";
         _telegramChatId                 = @"";
@@ -466,10 +465,10 @@ int main(int argc, const char *argv[]) {
                     elapsedOfflineMs);
 
         // ---------------------------------------------------------------------
-        // TEST 11: v5.6.9 Regression Guards — Food Pause 'NGHỈ 120s' & Active Trip 'TRONG CUỐC' Pill Rendering
+        // TEST 11: v5.6.10 Regression Guards — Food Pause 'NGHỈ 120s' & Active Trip 'TRONG CUỐC' Pill Rendering
         // ---------------------------------------------------------------------
-        ASSERT_TRUE([kCurrentDaemonVersion isEqualToString:@"5.6.9"],
-                    "kCurrentDaemonVersion must be 5.6.9 (got %s)", [kCurrentDaemonVersion UTF8String]);
+        ASSERT_TRUE([kCurrentDaemonVersion isEqualToString:@"5.6.10"],
+                    "kCurrentDaemonVersion must be 5.6.10 (got %s)", [kCurrentDaemonVersion UTF8String]);
         CGImageRef imgPause = [StealthStatusPillHUD createPillBitmapWithText:@"NGHỈ 120s"
                                                                    isCompact:YES
                                                                        bgRed:0.15 bgGreen:0.10 bgBlue:0.03 bgAlpha:0.91
@@ -2162,6 +2161,29 @@ int main(int argc, const char *argv[]) {
         ASSERT_TRUE(safeChunks.count == 1 && c0.length <= 256 && [c0 hasPrefix:@"<pre>"] && [c0 hasSuffix:@"...</pre>"] &&
                     ![c0 containsString:@"&am..."] && ![c0 containsString:@"&a..."] && ![c0 containsString:@"&l..."],
                     "28D: TelegramLogRelay must safely truncate long lines without breaking HTML entities or UTF-16 emojis");
+
+        // 28E: Clickable Telegram phone contact card & Order Card customerPhone (plain text outside <code>/<pre> for iOS tap-to-call)
+        NSString *phoneCard = [TelegramLogRelay formatPhoneContactCardHTMLWithPhone:@"0987654321"
+                                                                          actorName:@"Anh Minh"
+                                                                       serviceTitle:@"Green Bike"
+                                                                            orderId:@"01KZZZZZZZAAABBBCCCDDD28B1"
+                                                                          sourceTag:@"FSCache"
+                                                                          statusStr:@"IN_PROCESS/PICKING_UP"
+                                                                            timeStr:@"12:31:05"];
+        ASSERT_TRUE([phoneCard containsString:@"☎️ 0987654321"] &&
+                    ![phoneCard containsString:@"<code>0987654321</code>"] &&
+                    ![phoneCard containsString:@"<pre>"],
+                    "28E-1: Telegram phone contact card must render plain tappable phone outside code/pre tags");
+        NSString *ordWithPhone = [TelegramLogRelay formatOrderCardHTMLFromRecord:@{
+            @"action": @"ACCEPT",
+            @"service": @"Green Bike",
+            @"origFare": @42000,
+            @"customerPhone": @"0912345678",
+            @"orderId": @"01KZZZZZZZAAABBBCCCDDD28B1"
+        }];
+        ASSERT_TRUE([ordWithPhone containsString:@"📞 SĐT khách: 0912345678"] &&
+                    ![ordWithPhone containsString:@"<code>0912345678</code>"],
+                    "28E-2: Order Card must embed plain tappable customerPhone when available");
 
         printf("==> Verification Suite Complete: %d passed, %d failed.\n", gPasses, gFailures);
         return (gFailures == 0) ? 0 : 1;

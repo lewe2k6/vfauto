@@ -201,6 +201,10 @@ static const NSUInteger kTelegramMaxQueueItems  = 600;   // RAM ceiling when off
     if (dAddr.length > 0) {
         [html appendFormat:@"🔵 Giao: %@\n", [self escapeHTML:dAddr]];
     }
+    NSString *custPhone = [rec[@"customerPhone"] isKindOfClass:[NSString class]] ? rec[@"customerPhone"] : @"";
+    if (custPhone.length >= 8) {
+        [html appendFormat:@"📞 SĐT khách: %@\n", [self escapeHTML:custPhone]];
+    }
     if (notes.length > 0) {
         NSString *trimNotes = (notes.length > 220) ? [[self safeTruncateString:notes maxLength:220] stringByAppendingString:@"..."] : notes;
         [html appendFormat:@"📝 Ghi chú: <i>%@</i>\n", [self escapeHTML:trimNotes]];
@@ -214,6 +218,47 @@ static const NSUInteger kTelegramMaxQueueItems  = 600;   // RAM ceiling when off
     if (orderId.length >= 8) {
         NSString *tail = [orderId substringFromIndex:(orderId.length - 8)];
         [html appendFormat:@"\n<code>ID:...%@</code>", [self escapeHTML:tail]];
+    }
+    return [html copy];
+}
+
++ (NSString *)formatPhoneContactCardHTMLWithPhone:(NSString *)phone
+                                        actorName:(NSString *)actorName
+                                     serviceTitle:(NSString *)serviceTitle
+                                          orderId:(NSString *)orderId
+                                        sourceTag:(NSString *)sourceTag
+                                        statusStr:(NSString *)statusStr
+                                          timeStr:(NSString *)timeStr {
+    NSString *cleanPhone = [phone isKindOfClass:[NSString class]]
+        ? [phone stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]
+        : @"";
+    if (cleanPhone.length < 8) return @"";
+
+    NSString *svc = (serviceTitle.length > 0) ? serviceTitle : @"Xanh SM";
+    NSString *tStr = (timeStr.length > 0) ? timeStr : @"";
+    NSString *src = (sourceTag.length > 0) ? sourceTag : @"Cache";
+
+    NSMutableString *html = [NSMutableString stringWithCapacity:256];
+    [html appendFormat:@"📞 <b>SĐT Khách • %@</b>", [self escapeHTML:svc]];
+    if (tStr.length > 0) {
+        [html appendFormat:@" <code>[%@]</code>", [self escapeHTML:tStr]];
+    }
+    [html appendFormat:@" (<i>%@</i>)\n", [self escapeHTML:src]];
+    // Plain text phone number (outside <code>/<pre>) so Telegram iOS auto-links it for 1-tap call!
+    [html appendFormat:@"☎️ %@", [self escapeHTML:cleanPhone]];
+    if (actorName.length > 0) {
+        [html appendFormat:@"\n👤 Khách: %@", [self escapeHTML:actorName]];
+    }
+    NSMutableArray<NSString *> *metaParts = [NSMutableArray arrayWithCapacity:2];
+    if (statusStr.length > 0 && ![statusStr isEqualToString:@"?/?"]) {
+        [metaParts addObject:[NSString stringWithFormat:@"<code>%@</code>", [self escapeHTML:statusStr]]];
+    }
+    if (orderId.length >= 8) {
+        NSString *tail = [orderId substringFromIndex:(orderId.length - 8)];
+        [metaParts addObject:[NSString stringWithFormat:@"<code>ID:...%@</code>", [self escapeHTML:tail]]];
+    }
+    if (metaParts.count > 0) {
+        [html appendFormat:@"\n📌 %@", [metaParts componentsJoinedByString:@" • "]];
     }
     return [html copy];
 }
@@ -336,11 +381,17 @@ static const NSUInteger kTelegramMaxQueueItems  = 600;   // RAM ceiling when off
     if (![recordDict isKindOfClass:[NSDictionary class]]) return;
     NSString *cardHTML = [TelegramLogRelay formatOrderCardHTMLFromRecord:recordDict];
     if (cardHTML.length == 0) return;
+    [self enqueuePhoneContactCardHTML:cardHTML];
+}
+
+- (void)enqueuePhoneContactCardHTML:(NSString *)cardHTML {
+    if (!cardHTML || cardHTML.length == 0) return;
+    NSString *copyHTML = [cardHTML copy];
     dispatch_async(_queue, ^{
         if (!self->_enabled || self->_botToken.length < 15 || self->_chatId.length < 2) {
             return;
         }
-        [self->_pendingOrderCards addObject:cardHTML];
+        [self->_pendingOrderCards addObject:copyHTML];
         while (self->_pendingOrderCards.count > 40) {
             [self->_pendingOrderCards removeObjectAtIndex:0];
         }
