@@ -1641,7 +1641,7 @@ static int runWorkerMain(void) {
         notify_register_dispatch(kNotifyDiagCapture,   &diagTok,     bgQ, ^(int t) { gDiagRequested = YES; triggerRealtimeOrderAmbushWakeup(0.0); });
         notify_register_dispatch(kNotifySendMapRelay,  &mapRelayTok, bgQ, ^(int t) {
             processPendingMapRelayQueueIfAny(nil);
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), bgQ, ^{
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.8 * NSEC_PER_SEC)), bgQ, ^{
                 processPendingMapRelayQueueIfAny(nil);
             });
         });
@@ -1699,27 +1699,35 @@ static int runWorkerMain(void) {
             triggerRealtimeOrderAmbushWakeup(0.0);
         }];
 
-        // Passive Express/Partner Order Code Probe (0% extra CPU — logs partner_id & partner_trip_id from Cache.db-wal across offer -> post-accept -> ARRIVED)
+        // Passive Express/Partner Order Code Probe (quiet: logs only ONCE per unique orderId + sorted partner_trip_id)
+        NSMutableSet<NSString *> *loggedExpCodeSet = [NSMutableSet setWithCapacity:32];
+        NSMutableArray<NSString *> *loggedExpCodeLRU = [NSMutableArray arrayWithCapacity:32];
+        NSLock *expCodeLock = [[NSLock alloc] init];
         [[GSMOrderPayloadSniffer sharedSniffer] setPartnerProbeHandler:^(GSMSniffedOrder *ord) {
-            if (!ord) return;
-            NSString *codeStatus = (ord.partnerTripId.length > 0)
-                ? ord.partnerTripId
-                : (ord.hasPartnerTripIdKey ? @"(KEY CÓ NHƯNG RỖNG)" : @"(KHÔNG CÓ KEY)");
-            NSString *pidStr = (ord.partnerId.length > 0) ? ord.partnerId : @"-";
-            NSString *stStr  = [NSString stringWithFormat:@"%@/%@",
-                                ord.orderStatus.length > 0 ? ord.orderStatus : @"?",
-                                ord.pickupStatus.length > 0 ? ord.pickupStatus : @"?"];
+            if (!ord || ord.partnerTripId.length == 0) return;
+            NSString *key = [NSString stringWithFormat:@"%@|%@", ord.orderId ?: @"", ord.partnerTripId];
+            BOOL isNew = NO;
+            [expCodeLock lock];
+            if (![loggedExpCodeSet containsObject:key]) {
+                isNew = YES;
+                if (loggedExpCodeLRU.count >= 64) {
+                    NSString *old = loggedExpCodeLRU.firstObject;
+                    if (old) [loggedExpCodeSet removeObject:old];
+                    [loggedExpCodeLRU removeObjectAtIndex:0];
+                }
+                [loggedExpCodeSet addObject:key];
+                [loggedExpCodeLRU addObject:key];
+            }
+            [expCodeLock unlock];
+            if (!isNew) return;
             NSString *svcStr = ord.serviceDisplayName.length > 0
                 ? ord.serviceDisplayName
                 : (ord.serviceTypeRaw.length > 0 ? ord.serviceTypeRaw : @"Express");
-            appendDaemonLog(@"[EXP-MÃ] %@ (%@) | st=%@ | gốc=%ldđ (sau mã=%ldđ) | partner=%@ | partner_trip_id=%@",
+            appendDaemonLog(@"[EXP-MÃ] %@ (%@) | gốc=%ldđ | mã=%@",
                             svcStr,
                             ord.sniffSourceTag ?: @"WAL",
-                            stStr,
                             (long)ord.originalFareVND,
-                            (long)ord.totalPayVND,
-                            pidStr,
-                            codeStatus);
+                            ord.partnerTripId);
             notify_post(kNotifyStatsUpdated);
         }];
 
@@ -2000,16 +2008,29 @@ static int runWorkerMain(void) {
                     srvEpoch = gPendingServerAREpoch;
                     [gServerARLock unlock];
                     if (srvPct >= 0.0 && srvPct <= 100.0) {
+                        BOOL isHistoricalSrc = ([srvSrc isEqualToString:@"CacheDB"] || [srvSrc isEqualToString:@"LibCache"]);
+                        BOOL hasFreshLiveAR  = (state.arServerPct >= 0.0 && state.arServerSyncEpoch > 0.0 && (now - state.arServerSyncEpoch) < 600.0);
+                        if (isHistoricalSrc && hasFreshLiveAR) {
+                            // Never let stale SQLite CacheDB overwrite live CacheWAL/FSCache acceptance_rate!
+                            srvPct = -1.0;
+                        }
+                    }
+                    if (srvPct >= 0.0 && srvPct <= 100.0) {
+                        double prevPct = state.arServerPct;
+                        NSString *prevRank = state.arServerRank ?: @"";
+                        BOOL changedVal = (prevPct < 0.0 || fabs(srvPct - prevPct) >= 0.05 || ![srvRank isEqualToString:prevRank]);
                         state.arServerPct       = srvPct;
                         state.arServerRank      = srvRank;
                         state.arServerSyncEpoch = srvEpoch > 0.0 ? srvEpoch : now;
                         refreshARGuardState(state, config, scanner, now, YES, NULL);
-                        [state saveStateAndNotify:YES];
-                        appendDaemonLog(@"[AR-SYNC] GSM 3.20 (%@): Tỉ lệ nhận server = %.1f%%%@",
-                                        srvSrc,
-                                        srvPct,
-                                        srvRank.length > 0 ? [NSString stringWithFormat:@" (Rank: %@)", srvRank] : @"");
-                        notify_post(kNotifyStatsUpdated);
+                        [state saveStateAndNotify:changedVal];
+                        if (changedVal) {
+                            appendDaemonLog(@"[AR-SYNC] GSM (%@): Tỉ lệ nhận server = %.1f%%%@",
+                                            srvSrc,
+                                            srvPct,
+                                            srvRank.length > 0 ? [NSString stringWithFormat:@" (Rank: %@)", srvRank] : @"");
+                            notify_post(kNotifyStatsUpdated);
+                        }
                     }
                 }
                 if (gDiagRequested) {

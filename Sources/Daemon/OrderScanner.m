@@ -2219,7 +2219,12 @@ static inline NSString *arCliffBadgeTag(double nextAR) {
 
     if (acceptBlock && hasPopupEvidence) {
         res.hasOrderPopup = YES;
-        res.detectedServiceTitle = joinedHeaderRaw;
+        NSString *cleanHeader = joinedHeaderRaw ?: @"";
+        NSCharacterSet *hdrNoise = [NSCharacterSet characterSetWithCharactersInString:@"%©®•●○▪◆@*- "];
+        while (cleanHeader.length > 0 && [hdrNoise characterIsMember:[cleanHeader characterAtIndex:0]]) {
+            cleanHeader = [cleanHeader substringFromIndex:1];
+        }
+        res.detectedServiceTitle = cleanHeader;
 
         // Helper to extract order fare from right half above route line
         // GSM 3.20.0 PopupNetIncomeView.nib added labelIncentive — prefer fare aligned with cuocPhiBlock row!

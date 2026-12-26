@@ -465,10 +465,10 @@ int main(int argc, const char *argv[]) {
                     elapsedOfflineMs);
 
         // ---------------------------------------------------------------------
-        // TEST 11: v5.6.10 Regression Guards — Food Pause 'NGHỈ 120s' & Active Trip 'TRONG CUỐC' Pill Rendering
+        // TEST 11: v5.6.11 Regression Guards — Food Pause 'NGHỈ 120s' & Active Trip 'TRONG CUỐC' Pill Rendering
         // ---------------------------------------------------------------------
-        ASSERT_TRUE([kCurrentDaemonVersion isEqualToString:@"5.6.10"],
-                    "kCurrentDaemonVersion must be 5.6.10 (got %s)", [kCurrentDaemonVersion UTF8String]);
+        ASSERT_TRUE([kCurrentDaemonVersion isEqualToString:@"5.6.11"],
+                    "kCurrentDaemonVersion must be 5.6.11 (got %s)", [kCurrentDaemonVersion UTF8String]);
         CGImageRef imgPause = [StealthStatusPillHUD createPillBitmapWithText:@"NGHỈ 120s"
                                                                    isCompact:YES
                                                                        bgRed:0.15 bgGreen:0.10 bgBlue:0.03 bgAlpha:0.91
@@ -2184,6 +2184,68 @@ int main(int argc, const char *argv[]) {
         ASSERT_TRUE([ordWithPhone containsString:@"📞 SĐT khách: 0912345678"] &&
                     ![ordWithPhone containsString:@"<code>0912345678</code>"],
                     "28E-2: Order Card must embed plain tappable customerPhone when available");
+
+        // =====================================================================
+        // TEST 29: v5.6.11 Anti-Ping-Pong AR-SYNC, Stale CacheDB Guard, Sorted partner_trip_id & % OCR Clean
+        // =====================================================================
+        GSMOrderPayloadSniffer *arSniff = [[GSMOrderPayloadSniffer alloc] init];
+        NSMutableArray<NSNumber *> *emittedARs = [NSMutableArray array];
+        [arSniff setDriverStatsProbeHandler:^(double acceptanceRatePct, NSString *rankRaw, NSString *sourceTag) {
+            (void)rankRaw; (void)sourceTag;
+            [emittedARs addObject:@(acceptanceRatePct)];
+        }];
+        NSString *wal29Path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"test_ar_pingpong_v5611.wal"];
+        NSString *db29Path  = [NSTemporaryDirectory() stringByAppendingPathComponent:@"test_ar_stale_v5611.db"];
+        // WAL buffer has BOTH older 80.0% and newer 100.0% -> must emit ONLY 100.0% once, never ping-pong 80<->100!
+        NSString *wal29Body = @"HDR\x01{\"data\":{\"current_period\":{\"acceptance_rate\":80.0,\"rank\":\"good\"}}}MID\x01{\"data\":{\"current_period\":{\"acceptance_rate\":100.0,\"rank\":\"excellent\"}}}END";
+        NSString *db29Body  = @"HDR\x01{\"data\":{\"current_period\":{\"acceptance_rate\":80.0,\"rank\":\"good\"}}}END";
+        [wal29Body writeToFile:wal29Path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        [db29Body  writeToFile:db29Path  atomically:YES encoding:NSUTF8StringEncoding error:nil];
+
+        NSMutableArray<GSMSniffedOrder *> *cands29 = [NSMutableArray array];
+        double now29 = [[NSDate date] timeIntervalSince1970];
+        [arSniff scanFileTailAtPath:wal29Path maxAgeSec:60.0 nowEpoch:now29 targetULIDs:@[] sourceTag:@"CacheWAL" intoCandidates:cands29];
+        [arSniff flushPendingDriverStatsProbes];
+        // Re-scan same WAL after size change + scan stale CacheDB 80.0% -> must emit ZERO new events!
+        [[wal29Body stringByAppendingString:@"PAD"] writeToFile:wal29Path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        [arSniff scanFileTailAtPath:wal29Path maxAgeSec:60.0 nowEpoch:now29 + 1.0 targetULIDs:@[] sourceTag:@"CacheWAL" intoCandidates:cands29];
+        [arSniff scanFileTailAtPath:db29Path  maxAgeSec:60.0 nowEpoch:now29 + 1.0 targetULIDs:@[] sourceTag:@"CacheDB"  intoCandidates:cands29];
+        [arSniff flushPendingDriverStatsProbes];
+        [[NSFileManager defaultManager] removeItemAtPath:wal29Path error:nil];
+        [[NSFileManager defaultManager] removeItemAtPath:db29Path  error:nil];
+        ASSERT_TRUE(emittedARs.count == 1 && fabs([emittedARs.firstObject doubleValue] - 100.0) < 0.01,
+                    "29A/B: Multi-entry WAL must emit ONLY newest AR (100.0%%) once and ignore stale CacheDB 80.0%% (count=%lu)",
+                    (unsigned long)emittedARs.count);
+
+        // 29C: Permuted partner_trip_id arrays across sub-orders must sort deterministically
+        NSDictionary *permA = @{
+            @"id": @"01KZZZZZZZAAABBBCCCDDD29C1",
+            @"service": @{ @"service_type": @"EXPRESS-SAMEDAY", @"display_name": @"Green Express 2H" },
+            @"fee": @{ @"total_fee": @50000, @"total_pay": @50000 },
+            @"orders": @[
+                @{ @"id": @"01KZZZZZZZAAABBBCCCDDD29C2", @"partner_trip_id": @"VN_Z_222" },
+                @{ @"id": @"01KZZZZZZZAAABBBCCCDDD29C3", @"partner_trip_id": @"VN_A_111" }
+            ]
+        };
+        NSDictionary *permB = @{
+            @"id": @"01KZZZZZZZAAABBBCCCDDD29C1",
+            @"service": @{ @"service_type": @"EXPRESS-SAMEDAY", @"display_name": @"Green Express 2H" },
+            @"fee": @{ @"total_fee": @50000, @"total_pay": @50000 },
+            @"orders": @[
+                @{ @"id": @"01KZZZZZZZAAABBBCCCDDD29C3", @"partner_trip_id": @"VN_A_111" },
+                @{ @"id": @"01KZZZZZZZAAABBBCCCDDD29C2", @"partner_trip_id": @"VN_Z_222" }
+            ]
+        };
+        GSMSniffedOrder *ordPermA = [GSMOrderPayloadSniffer parseOrderFromJSONDictionary:permA sourceTag:@"FSCache"];
+        GSMSniffedOrder *ordPermB = [GSMOrderPayloadSniffer parseOrderFromJSONDictionary:permB sourceTag:@"FSCache"];
+        ASSERT_TRUE(ordPermA && ordPermB &&
+                    [ordPermA.partnerTripId isEqualToString:@"VN_A_111, VN_Z_222"] &&
+                    [ordPermA.partnerTripId isEqualToString:ordPermB.partnerTripId],
+                    "29C: Permuted partner_trip_id lists must sort identically to prevent log repeats");
+
+        // 29D: Leading '%' OCR icon noise must be stripped cleanly
+        ASSERT_TRUE([[TelegramLogRelay cleanOCRAddressText:@"% Green Express Instant"] isEqualToString:@"Green Express Instant"],
+                    "29D: cleanOCRAddressText must strip leading '%% ' OCR icon noise");
 
         printf("==> Verification Suite Complete: %d passed, %d failed.\n", gPasses, gFailures);
         return (gFailures == 0) ? 0 : 1;

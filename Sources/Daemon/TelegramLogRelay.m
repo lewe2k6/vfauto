@@ -80,8 +80,8 @@ static const NSUInteger kTelegramMaxQueueItems  = 600;   // RAM ceiling when off
     if (!raw || raw.length == 0) return @"";
     NSMutableString *s = [[raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] mutableCopy];
 
-    // 1. Strip leading OCR bullet/icon artifacts ("© ", "• ", "® ", "● ", "○ ", "@ ", "* ")
-    NSCharacterSet *prefixNoise = [NSCharacterSet characterSetWithCharactersInString:@"©®•●○▪◆@*- "];
+    // 1. Strip leading OCR bullet/icon artifacts ("© ", "• ", "% ", "® ", "● ", "○ ", "@ ", "* ")
+    NSCharacterSet *prefixNoise = [NSCharacterSet characterSetWithCharactersInString:@"©®•●○▪◆@*%- "];
     while (s.length > 0 && [prefixNoise characterIsMember:[s characterAtIndex:0]]) {
         [s deleteCharactersInRange:NSMakeRange(0, 1)];
     }

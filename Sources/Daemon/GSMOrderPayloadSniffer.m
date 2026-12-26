@@ -394,6 +394,7 @@ static void gsmWalkPhoneJSONNode(id node,
     // Passive GSM 3.20.0 Statistics / DriverIndexInfo acceptance_rate probe
     void (^_driverStatsProbeHandler)(double acceptanceRatePct, NSString *rankRaw, NSString *sourceTag);
     NSString *_lastDriverStatsSig;
+    double _lastFreshDriverStatsEpoch;
     NSMutableArray<NSDictionary *> *_pendingDriverStatsProbes;
 
     // Passive customer phone / contact telemetry probe
@@ -435,6 +436,7 @@ static void gsmWalkPhoneJSONNode(id node,
         _seenPartnerProbeLRU  = [NSMutableArray arrayWithCapacity:96];
         _pendingPartnerProbes = [NSMutableArray arrayWithCapacity:8];
         _lastDriverStatsSig   = nil;
+        _lastFreshDriverStatsEpoch = 0.0;
         _pendingDriverStatsProbes = [NSMutableArray arrayWithCapacity:4];
         _seenPhoneProbeKeys   = [NSMutableSet setWithCapacity:128];
         _seenPhoneProbeLRU    = [NSMutableArray arrayWithCapacity:128];
@@ -1232,6 +1234,12 @@ static void gsmWalkPhoneJSONNode(id node,
         ordStat = firstSubOrder[@"status"];
     }
 
+    if (partnerIds.count > 1) {
+        [partnerIds sortUsingSelector:@selector(compare:)];
+    }
+    if (partnerTripIds.count > 1) {
+        [partnerTripIds sortUsingSelector:@selector(compare:)];
+    }
     ord.partnerId           = (partnerIds.count > 0) ? [partnerIds componentsJoinedByString:@","] : @"";
     ord.partnerTripId       = (partnerTripIds.count > 0) ? [partnerTripIds componentsJoinedByString:@", "] : @"";
     ord.hasPartnerTripIdKey = foundPartnerTripKey;
@@ -1980,16 +1988,18 @@ static void gsmWalkPhoneJSONNode(id node,
     _driverStatsProbeHandler = [handler copy];
     if (!handler) {
         _lastDriverStatsSig = nil;
+        _lastFreshDriverStatsEpoch = 0.0;
         [_pendingDriverStatsProbes removeAllObjects];
     }
     [_lock unlock];
 }
 
-- (void)scanDriverStatsAroundOffsetLocked:(size_t)hitOffset
-                                 inBuffer:(const uint8_t *)buf
-                                   length:(size_t)bufLen
-                                sourceTag:(NSString *)sourceTag {
-    if (!_driverStatsProbeHandler || !buf || bufLen < 32 || hitOffset >= bufLen) return;
+- (BOOL)extractDriverStatsAroundOffsetLocked:(size_t)hitOffset
+                                    inBuffer:(const uint8_t *)buf
+                                      length:(size_t)bufLen
+                                      outPct:(double *)outPct
+                                     outRank:(NSString * __strong *)outRank {
+    if (!buf || bufLen < 32 || hitOffset >= bufLen) return NO;
 
     size_t minScan = (hitOffset > 16384) ? (hitOffset - 16384) : 0;
     size_t textStart = hitOffset;
@@ -2037,20 +2047,12 @@ static void gsmWalkPhoneJSONNode(id node,
         if ([GSMOrderPayloadSniffer parseDriverStatsFromJSONDictionary:(NSDictionary *)jsonObj
                                                   outAcceptanceRatePct:&pct
                                                                outRank:&rank]) {
-            NSString *sig = [NSString stringWithFormat:@"%.1f|%@", pct, rank ?: @""];
-            if (![_lastDriverStatsSig isEqualToString:sig]) {
-                _lastDriverStatsSig = sig;
-                if (_pendingDriverStatsProbes.count < 4) {
-                    [_pendingDriverStatsProbes addObject:@{
-                        @"pct": @(pct),
-                        @"rank": rank ?: @"",
-                        @"src": sourceTag ?: @"WAL"
-                    }];
-                }
-            }
-            return;
+            if (outPct)  *outPct  = pct;
+            if (outRank) *outRank = rank ?: @"";
+            return YES;
         }
     }
+    return NO;
 }
 
 - (void)flushPendingDriverStatsProbes {
@@ -2160,21 +2162,51 @@ static void gsmWalkPhoneJSONNode(id node,
         }
     }
 
-    // 1C. Passive GSM 3.20.0 Statistics / DriverIndexInfo acceptance_rate scan (only when handler attached)
+    // 1C. Passive GSM Statistics / DriverIndexInfo acceptance_rate scan (newest-only per buffer to prevent ping-pong!)
     if (_driverStatsProbeHandler) {
-        static const char *kARNeedle = "acceptance_rate\"";
-        const size_t kARLen = 16;
-        const uint8_t *cur = buf;
-        size_t rem = len;
-        int arHits = 0;
-        while (rem >= kARLen && arHits < 8) {
-            const uint8_t *hit = (const uint8_t *)memmem(cur, rem, kARNeedle, kARLen);
-            if (!hit) break;
-            arHits++;
-            [self scanDriverStatsAroundOffsetLocked:(size_t)(hit - buf) inBuffer:buf length:len sourceTag:sourceTag];
-            size_t adv = (size_t)(hit - cur) + kARLen;
-            cur += adv;
-            rem -= adv;
+        BOOL isHistoricalStore = ([sourceTag isEqualToString:@"CacheDB"] || [sourceTag isEqualToString:@"LibCache"]);
+        double nowStats = [[NSDate date] timeIntervalSince1970];
+        if (!(isHistoricalStore && _lastFreshDriverStatsEpoch > 0.0 && (nowStats - _lastFreshDriverStatsEpoch) < 600.0)) {
+            static const char *kARNeedle = "acceptance_rate\"";
+            const size_t kARLen = 16;
+            size_t hitOffsets[16];
+            int arHits = 0;
+            const uint8_t *cur = buf;
+            size_t rem = len;
+            while (rem >= kARLen && arHits < 16) {
+                const uint8_t *hit = (const uint8_t *)memmem(cur, rem, kARNeedle, kARLen);
+                if (!hit) break;
+                hitOffsets[arHits++] = (size_t)(hit - buf);
+                size_t adv = (size_t)(hit - cur) + kARLen;
+                cur += adv;
+                rem -= adv;
+            }
+            // Walk BACKWARD from the newest (highest-offset) match in the buffer so old records never flip _lastDriverStatsSig!
+            for (int idx = arHits - 1; idx >= 0; idx--) {
+                double pct = -1.0;
+                NSString *rank = @"";
+                if ([self extractDriverStatsAroundOffsetLocked:hitOffsets[idx]
+                                                      inBuffer:buf
+                                                        length:len
+                                                        outPct:&pct
+                                                       outRank:&rank]) {
+                    if (!isHistoricalStore) {
+                        _lastFreshDriverStatsEpoch = nowStats;
+                    }
+                    NSString *sig = [NSString stringWithFormat:@"%.1f|%@", pct, rank ?: @""];
+                    if (![_lastDriverStatsSig isEqualToString:sig]) {
+                        _lastDriverStatsSig = sig;
+                        if (_pendingDriverStatsProbes.count < 4) {
+                            [_pendingDriverStatsProbes addObject:@{
+                                @"pct": @(pct),
+                                @"rank": rank ?: @"",
+                                @"src": sourceTag ?: @"WAL"
+                            }];
+                        }
+                    }
+                    break;
+                }
+            }
         }
     }
 

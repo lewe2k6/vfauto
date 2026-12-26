@@ -1083,6 +1083,7 @@ NSString *currentFrontmostAppBundleIDForConfig(FilterConfig *config) {
     BOOL springBoardInForeground = NO;
     id oldBksToInvalidate = nil;
     id oldLayoutToInvalidate = nil;
+    id oldLayoutToInvalidate2 = nil;
 
     [lk lock];
     @try {
@@ -1135,8 +1136,8 @@ NSString *currentFrontmostAppBundleIDForConfig(FilterConfig *config) {
             }
         }
 
-        // 2. Periodically recycle FBSDisplayLayoutMonitor every 90s (invalidate OUTSIDE lock to prevent AB-BA deadlock!)
-        if (gLayoutMonitor && (nowUp - gLastLayoutInitUp) > 90.0) {
+        // 2. Periodically recycle FBSDisplayLayoutMonitor every 600s (invalidate OUTSIDE lock to prevent AB-BA deadlock!)
+        if (gLayoutMonitor && (nowUp - gLastLayoutInitUp) > 600.0) {
             oldLayoutToInvalidate = gLayoutMonitor;
             gLayoutMonitor = nil;
         }
@@ -1156,7 +1157,9 @@ NSString *currentFrontmostAppBundleIDForConfig(FilterConfig *config) {
                     }
                     SEL handlerSel = NSSelectorFromString(@"setTransitionHandler:");
                     if ([mCfg respondsToSelector:handlerSel]) {
-                        void (^handlerBlock)(id, id) = ^(id mon, id layout) {
+                        void (^handlerBlock)(id, id, id) = ^(id mon, id layout, id transitionCtx) {
+                            (void)mon;
+                            (void)transitionCtx;
                             if (layout) {
                                 NSRecursiveLock *hlk = frontMonitorLock();
                                 [hlk lock];
@@ -1184,6 +1187,8 @@ NSString *currentFrontmostAppBundleIDForConfig(FilterConfig *config) {
                 if (gNilLayoutStreak >= 3) {
                     if (!oldLayoutToInvalidate) {
                         oldLayoutToInvalidate = gLayoutMonitor;
+                    } else if (!oldLayoutToInvalidate2) {
+                        oldLayoutToInvalidate2 = gLayoutMonitor;
                     }
                     gLayoutMonitor = nil;
                     gNilLayoutStreak = 0;
@@ -1247,6 +1252,9 @@ NSString *currentFrontmostAppBundleIDForConfig(FilterConfig *config) {
         }
         if (oldLayoutToInvalidate) {
             invalidateMonitorSafely(oldLayoutToInvalidate);
+        }
+        if (oldLayoutToInvalidate2) {
+            invalidateMonitorSafely(oldLayoutToInvalidate2);
         }
     }
 
@@ -4025,37 +4033,61 @@ void fetchBarkKeyFromNtfyTopicAsync(NSString *topic,
 }
 
 void processPendingMapRelayQueueIfAny(FilterConfig *config) {
+    static NSString *sLastProcessedQueueNonce = nil;
     const char *cPath = [kMapRelayQueuePath fileSystemRepresentation];
     if (!cPath || access(cPath, F_OK) != 0) return;
 
-    NSDictionary *q = readDictSafelyWithRetry(kMapRelayQueuePath);
-    if (!q || ![q isKindOfClass:[NSDictionary class]]) {
-        unlink(cPath);
-        return;
-    }
-
+    NSDictionary *q = nil;
     double now = [[NSDate date] timeIntervalSince1970];
-    double claimAfter = [q[@"claimAfterEpoch"] doubleValue];
-    if (claimAfter > 0.0 && now < claimAfter) {
-        // Primary in-app relay is still in flight; leave backup intact in case app gets suspended
-        return;
+    @synchronized ([FilterConfig class]) {
+        if (access(cPath, F_OK) != 0) return;
+        q = readDictSafelyWithRetry(kMapRelayQueuePath);
+        if (!q || ![q isKindOfClass:[NSDictionary class]]) {
+            unlink(cPath);
+            return;
+        }
+        double claimAfter = [q[@"claimAfterEpoch"] respondsToSelector:@selector(doubleValue)] ? [q[@"claimAfterEpoch"] doubleValue] : 0.0;
+        if (claimAfter > 0.0 && now < claimAfter) {
+            // Primary in-app relay is still in flight; leave backup intact in case app gets suspended
+            return;
+        }
+        unlink(cPath);
+
+        NSString *nonceChk = [q[@"nonce"] isKindOfClass:[NSString class]] ? q[@"nonce"] : nil;
+        if (nonceChk.length > 0 && [sLastProcessedQueueNonce isEqualToString:nonceChk]) {
+            return;
+        }
+        if (nonceChk.length > 0) {
+            sLastProcessedQueueNonce = [nonceChk copy];
+        }
     }
 
-    unlink(cPath);
-
-    double qEpoch = [q[@"epoch"] doubleValue];
+    double qEpoch = [q[@"epoch"] respondsToSelector:@selector(doubleValue)] ? [q[@"epoch"] doubleValue] : 0.0;
     if (qEpoch > 0.0 && fabs(now - qEpoch) > 30.0) {
         return; // Expired stale item
     }
 
-    BOOL hasCoords  = [q[@"hasCoords"] boolValue];
-    double lat      = [q[@"lat"] doubleValue];
-    double lng      = [q[@"lng"] doubleValue];
+    BOOL hasCoords  = [q[@"hasCoords"] respondsToSelector:@selector(boolValue)] ? [q[@"hasCoords"] boolValue] : NO;
+    double lat      = [q[@"lat"] respondsToSelector:@selector(doubleValue)] ? [q[@"lat"] doubleValue] : 0.0;
+    double lng      = [q[@"lng"] respondsToSelector:@selector(doubleValue)] ? [q[@"lng"] doubleValue] : 0.0;
     NSString *label = [q[@"label"] isKindOfClass:[NSString class]] ? q[@"label"] : @"";
     NSString *src   = [q[@"source"] isKindOfClass:[NSString class]] ? q[@"source"] : @"XanhSM";
     NSString *nonce = [q[@"nonce"] isKindOfClass:[NSString class]] ? q[@"nonce"] : nil;
 
     if (!hasCoords && label.length == 0) return;
+
+    // Cross-process dedupe: if primary in-app relay already completed for these exact coords within 6s, skip duplicate!
+    NSString *expectedLabel = hasCoords
+        ? [NSString stringWithFormat:@"%.6f, %.6f", lat, lng]
+        : label;
+    RuntimeDaemonState *st = [RuntimeDaemonState loadState];
+    if (expectedLabel.length > 0 &&
+        st.lastRelayedEpoch > 0.0 &&
+        fabs(now - st.lastRelayedEpoch) < 6.5 &&
+        [st.lastRelayedSummary containsString:expectedLabel]) {
+        return;
+    }
+
     dispatchMapRelayPayloadWithNonceAsync(lat, lng, hasCoords, label, src, nonce, config, nil);
 }
 
@@ -4238,7 +4270,7 @@ BOOL enqueueAndTriggerMapRelayFromURLString(NSString *rawInput,
             @"label":           label ?: @"",
             @"source":          sourceTag ?: @"XanhSM",
             @"epoch":           @(now),
-            @"claimAfterEpoch": @(now + 1.8)
+            @"claimAfterEpoch": @(now + 4.4)
         };
         wroteDaemonBackup = writeDictUnprotectedAtomically(qDict, kMapRelayQueuePath);
         if (wroteDaemonBackup) {

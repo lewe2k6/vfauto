@@ -31,7 +31,7 @@ jobs:
           make all
           ls -lh build/
 
-      - name: "Run Native Objective-C Verification Suite (28 Suites - Sniffer, Food, Phone, HUD, Telegram & GiaGocLive)"
+      - name: "Run Native Objective-C Verification Suite (29 Suites - Sniffer, Food, Phone, AR-Sync, HUD, Telegram & GiaGocLive)"
         run: |
           clang -fobjc-arc -O2 -Wno-deprecated-declarations -IShared -ISources/Daemon -ISources/GiaGocApp \
             scripts/verify_sniffer_suite.m \
@@ -62,9 +62,9 @@ jobs:
       - name: Publish Direct Download Release for Safari iPhone
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v5.6.10-ts
-          name: "Pin & Nhiệt Độ v5.6.10 (Gửi SĐT Khách Dạng Bấm Gọi Trực Tiếp Trong Telegram — Không Đẩy Bark)"
-          body: "Cập nhật v5.6.10: (1) Bỏ hoàn toàn đẩy SĐT qua Bark để không làm phiền; (2) Gửi trực tiếp SĐT khách dạng số thường (ngoài thẻ code/pre) trong cả Thẻ Đơn Telegram và thẻ SĐT Khách riêng để Telegram iPhone 16 tự tô xanh cho tài xế chủ động chạm gọi bằng SIM khi cần; (3) Giữ nguyên dòng log chẩn đoán [PHONE-DIAG] trong Full Log Telegram cùng toàn bộ các bản vá ổn định từ v5.6.9."
+          tag_name: v5.6.11-ts
+          name: "Pin & Nhiệt Độ v5.6.11 (Fix Crash sig:5, Diệt Spam AR-SYNC & EXP-MÃ, Chống Bắn Đúp Map, Lọc % OCR)"
+          body: "Khắc phục triệt để toàn bộ lỗi phát hiện từ log chạy thực tế: (1) Vá tận gốc crash sig:5 (SIGTRAP) của FBSDisplayLayoutMonitor khi xoay vòng/mất layout lúc chuyển app; (2) Diệt 100% spam [AR-SYNC] lặp & chặn CacheDB cũ đè AR thấp lên AR thực từ CacheWAL; (3) Chống bắn đúp [BẮN MAP] cách nhau 1-2s (khóa đồng bộ + nâng claimAfterEpoch 4.4s + lọc trùng tọa độ 6.5s); (4) Sắp xếp mã partner_trip_id & chỉ log 1 lần khi có mã thật (bỏ sạch rác KHÔNG CÓ KEY); (5) Lọc ký tự OCR '%' dính đầu tên đơn (VD: '% Green Express Instant')."
           prerelease: false
           files: |
             build/PinNhietDo_TS.tipa
