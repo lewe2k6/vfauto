@@ -1780,11 +1780,11 @@ static int runWorkerMain(void) {
             }
             [phoneTgLock unlock];
 
-            // Guard against stale historical records sitting in Cache.db-wal (>45 min old), while allowing GroupOrder / chained trips
+            // Guard against stale historical records sitting in Cache.db-wal (>4 hours old), while allowing 2-hour Express 2H & GroupOrders!
             if (ev.orderId.length == 26 && !matchesAcceptedId) {
                 double ulidEpoch = [GSMOrderPayloadSniffer decodeULIDTimestampEpoch:ev.orderId];
                 double nowWall   = [[NSDate date] timeIntervalSince1970];
-                if (ulidEpoch > 0.0 && (nowWall - ulidEpoch) > 2700.0) {
+                if (ulidEpoch > 0.0 && (nowWall - ulidEpoch) > 14400.0) {
                     return;
                 }
             }
@@ -1872,6 +1872,7 @@ static int runWorkerMain(void) {
         if (!hadPreviousVersion) {
             CIImage *probeImg = [engine captureScreenCIImage];
             BOOL screenOk = (probeImg != nil && engine.lastCaptureHadPixels);
+            NSString *contDiag = [[GSMOrderPayloadSniffer sharedSniffer] resolvedContainerSummaryWithConfig:config] ?: @"?";
             appendDaemonLog(@"pind v%@ Siêu Nhẹ RAM%@ + Snipe kqueue + Bắn Map + DB 3 Sàn (%ld quán + %ld ghim) chạy (WD:%d WK:%d, Quét:%@)",
                             kCurrentDaemonVersion,
                             lowRAMMode ? @" (2GB)" : @"",
@@ -1879,27 +1880,12 @@ static int runWorkerMain(void) {
                             (long)foodEngine.loadedStreetPinCount,
                             getRunningWatchdogPID(), myPid,
                             screenOk ? @"OK" : @"LỖI");
+            appendDaemonLog(@"[PHONE-DIAG] Sẵn sàng quét Cache + Prefs (v%@) | %@", kCurrentDaemonVersion, contDiag);
             notify_post(kNotifyStatsUpdated);
-        }
-
-        if (isFreshUserStart) {
-            // v5.6.13: Always push an instant priority [PHONE-DIAG] startup card (0.15s queue, bypasses 6s batch timer)
-            // on fresh install OR Master OFF->ON toggle so user sees exact container/CacheWAL/Prefs status right away.
-            FilterConfig *bootCfgCopy = config;
-            dispatch_async(bgQ, ^{
-                NSString *detPhone = @"";
-                NSString *rep = [[GSMOrderPayloadSniffer sharedSniffer] buildLivePhoneDiagnosticReportWithConfig:bootCfgCopy outDetectedPhone:&detPhone];
-                appendDaemonLog(@"[PHONE-DIAG] Khởi động v%@ | %@", kCurrentDaemonVersion, [rep stringByReplacingOccurrencesOfString:@"\n" withString:@" || "]);
-                NSMutableString *html = [NSMutableString stringWithCapacity:512];
-                [html appendFormat:@"📡 <b>[PHONE-DIAG] Khởi Động v%@</b>\n<pre>%@</pre>",
-                 kCurrentDaemonVersion,
-                 [TelegramLogRelay escapeHTML:rep ?: @"(trống)"]];
-                if (detPhone.length >= 8) {
-                    [html appendFormat:@"\n📞 SĐT khách: %@", [TelegramLogRelay escapeHTML:detPhone]];
-                }
-                [[TelegramLogRelay sharedRelay] enqueuePhoneContactCardHTML:html];
-                [[TelegramLogRelay sharedRelay] flushNow];
-            });
+        } else if (isFreshUserStart) {
+            NSString *contDiag = [[GSMOrderPayloadSniffer sharedSniffer] resolvedContainerSummaryWithConfig:config] ?: @"?";
+            appendDaemonLog(@"[PHONE-DIAG] Sẵn sàng quét Cache + Prefs (v%@) | %@", kCurrentDaemonVersion, contDiag);
+            notify_post(kNotifyStatsUpdated);
         }
 
         BOOL inActiveTripSession = NO;

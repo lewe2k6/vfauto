@@ -209,15 +209,21 @@ static void gsmWalkPhoneJSONNode(id node,
     if (![node isKindOfClass:[NSDictionary class]]) return;
     NSDictionary *dict = (NSDictionary *)node;
 
-    if (depth <= 2) {
+    BOOL isPickStopDict = ([dict[@"type"] isKindOfClass:[NSString class]] && [[dict[@"type"] uppercaseString] containsString:@"PICK"]);
+    BOOL isDropStopDict = ([dict[@"type"] isKindOfClass:[NSString class]] && [[dict[@"type"] uppercaseString] containsString:@"DROP"]);
+    BOOL isStopNode = (isPickStopDict || isDropStopDict);
+
+    if (depth <= 4) {
         for (NSString *ik in @[@"id", @"order_id", @"orderId", @"group_id", @"groupId", @"trip_id", @"tripId"]) {
             if (st.bestOrderId.length == 0 && isValidGSMOrderULIDString(dict[ik])) {
                 st.bestOrderId = dict[ik];
             }
         }
-        for (NSString *sk in @[@"status", @"group_status", @"groupStatus", @"trip_status", @"tripStatus"]) {
-            if (st.bestStatus.length == 0 && [dict[sk] isKindOfClass:[NSString class]] && [dict[sk] length] > 0) {
-                st.bestStatus = dict[sk];
+        if (!isStopNode) {
+            for (NSString *sk in @[@"status", @"group_status", @"groupStatus", @"trip_status", @"tripStatus"]) {
+                if (st.bestStatus.length == 0 && [dict[sk] isKindOfClass:[NSString class]] && [dict[sk] length] > 0) {
+                    st.bestStatus = dict[sk];
+                }
             }
         }
         if (st.bestService.length == 0 && [dict[@"display_name"] isKindOfClass:[NSString class]] && [dict[@"display_name"] length] > 0) {
@@ -232,8 +238,6 @@ static void gsmWalkPhoneJSONNode(id node,
             }
         }
     }
-    BOOL isPickStopDict = ([dict[@"type"] isKindOfClass:[NSString class]] && [[dict[@"type"] uppercaseString] containsString:@"PICK"]);
-    BOOL isDropStopDict = ([dict[@"type"] isKindOfClass:[NSString class]] && [[dict[@"type"] uppercaseString] containsString:@"DROP"]);
     if (st.bestPickupStatus.length == 0 &&
         isPickStopDict &&
         [dict[@"status"] isKindOfClass:[NSString class]] &&
@@ -1902,26 +1906,26 @@ static void gsmWalkPhoneJSONNode(id node,
 + (BOOL)isDriverProfilePhoneProbe:(GSMPhoneProbeEvent *)ev {
     if (!ev) return NO;
     if (ev.orderId.length == 26) return NO;
+    BOOL hasOrderOrCustomerContext = NO;
+    for (NSString *f in ev.phoneFindings) {
+        NSString *lf = [f lowercaseString];
+        if ([lf containsString:@"customer"] || [lf containsString:@"passenger"] ||
+            [lf containsString:@"path["] || [lf containsString:@"sender"] ||
+            [lf containsString:@"receiver"] || [lf containsString:@"recipient"] ||
+            [lf containsString:@"order"]) {
+            hasOrderOrCustomerContext = YES;
+            break;
+        }
+    }
+    if (hasOrderOrCustomerContext) return NO;
+
     NSString *uSt = [ev.orderStatus ?: @"" uppercaseString];
     if ([uSt isEqualToString:@"ONLINE"] || [uSt isEqualToString:@"OFFLINE"] ||
-        [uSt isEqualToString:@"BUSY"] || [uSt isEqualToString:@"IDLE"] || [uSt isEqualToString:@"ACTIVE"]) {
+        [uSt isEqualToString:@"BUSY"] || [uSt isEqualToString:@"IDLE"]) {
         return YES;
     }
     if ([ev.serviceDisplayName isEqualToString:@"StandaloneJSON"] && ev.phoneFindings.count > 0) {
-        BOOL hasOrderOrCustomerContext = NO;
-        for (NSString *f in ev.phoneFindings) {
-            NSString *lf = [f lowercaseString];
-            if ([lf containsString:@"customer"] || [lf containsString:@"passenger"] ||
-                [lf containsString:@"path["] || [lf containsString:@"sender"] ||
-                [lf containsString:@"receiver"] || [lf containsString:@"recipient"] ||
-                [lf containsString:@"order"]) {
-                hasOrderOrCustomerContext = YES;
-                break;
-            }
-        }
-        if (!hasOrderOrCustomerContext) {
-            return YES;
-        }
+        return YES;
     }
     return NO;
 }
@@ -2493,14 +2497,14 @@ static void gsmWalkPhoneJSONNode(id node,
     if (prevSig && [prevSig isEqualToString:statSig]) {
         return;
     }
-    if (_fileStatCache.count >= 160) {
+    if (_fileStatCache.count >= 512) {
         [_fileStatCache removeAllObjects];
     }
     _fileStatCache[filePath] = statSig;
 
     NSNumber *prevSizeNum = _fileLastSizeMap[filePath];
     off_t prevSize = prevSizeNum ? (off_t)[prevSizeNum longLongValue] : 0;
-    if (_fileLastSizeMap.count >= 160) {
+    if (_fileLastSizeMap.count >= 512) {
         [_fileLastSizeMap removeAllObjects];
     }
     _fileLastSizeMap[filePath] = @(st.st_size);
@@ -2660,14 +2664,12 @@ static void gsmWalkPhoneJSONNode(id node,
                 @[ [self->_cachedContainerPath stringByAppendingPathComponent:@"Library/Caches"],              @"LibCache" ],
                 @[ [self->_cachedContainerPath stringByAppendingPathComponent:@"Documents"],                   @"Docs"     ],
                 @[ [self->_cachedContainerPath stringByAppendingPathComponent:@"Library/Application Support"], @"AppSupp"  ],
-                @[ [self->_cachedContainerPath stringByAppendingPathComponent:@"Library/Preferences"],         @"PrefsDir" ],
                 @[ [self->_cachedContainerPath stringByAppendingPathComponent:@"tmp"],                         @"Tmp"      ]
             ];
             for (NSArray<NSString *> *dEntry in containerDirs) {
-                int depth = ([dEntry[1] isEqualToString:@"PrefsDir"] || [dEntry[1] isEqualToString:@"Tmp"]) ? 0 : 2;
                 [self scanRecentFilesInDirectory:dEntry[0]
-                                       maxAgeSec:180.0
-                                        maxDepth:depth
+                                       maxAgeSec:120.0
+                                        maxDepth:1
                                         nowEpoch:now
                                      targetULIDs:targetULIDs
                                        sourceTag:dEntry[1]

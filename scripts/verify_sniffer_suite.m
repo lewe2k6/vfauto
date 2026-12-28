@@ -465,10 +465,10 @@ int main(int argc, const char *argv[]) {
                     elapsedOfflineMs);
 
         // ---------------------------------------------------------------------
-        // TEST 11: v5.6.14 Regression Guards — Food Pause 'NGHỈ 120s' & Active Trip 'TRONG CUỐC' Pill Rendering
+        // TEST 11: v5.6.15 Regression Guards — Food Pause 'NGHỈ 120s' & Active Trip 'TRONG CUỐC' Pill Rendering
         // ---------------------------------------------------------------------
-        ASSERT_TRUE([kCurrentDaemonVersion isEqualToString:@"5.6.14"],
-                    "kCurrentDaemonVersion must be 5.6.14 (got %s)", [kCurrentDaemonVersion UTF8String]);
+        ASSERT_TRUE([kCurrentDaemonVersion isEqualToString:@"5.6.15"],
+                    "kCurrentDaemonVersion must be 5.6.15 (got %s)", [kCurrentDaemonVersion UTF8String]);
         CGImageRef imgPause = [StealthStatusPillHUD createPillBitmapWithText:@"NGHỈ 120s"
                                                                    isCompact:YES
                                                                        bgRed:0.15 bgGreen:0.10 bgBlue:0.03 bgAlpha:0.91
@@ -2375,6 +2375,28 @@ int main(int argc, const char *argv[]) {
                     ![singleCard containsString:@"Lấy hàng (Gửi)"] &&
                     ![singleCard containsString:@"Giao hàng (Nhận)"],
                     "31C: Identical customer/pickup/dropoff phones must collapse into 1 clean tappable line");
+
+        // 31D: Nested data[0] array payload (depth 3-4 service/orderId + ACTIVE status) must NEVER be misclassified as driver profile
+        NSDictionary *nestedArrayOrder = @{
+            @"code": @0,
+            @"data": @[
+                @{
+                    @"status": @"ACTIVE",
+                    @"service": @{ @"display_name": @"Green Bike" },
+                    @"driver": @{ @"phone_number": @"0898836336" },
+                    @"path": @[
+                        @{ @"type": @"PICK UP", @"phone_number": @"0902811740" },
+                        @{ @"type": @"DROP OFF", @"phone_number": @"0902811740" }
+                    ]
+                }
+            ]
+        };
+        GSMPhoneProbeEvent *arrEv = [GSMOrderPayloadSniffer extractPhoneProbeFromJSONDictionary:nestedArrayOrder sourceTag:@"FSCache"];
+        ASSERT_TRUE(arrEv != nil &&
+                    ![GSMOrderPayloadSniffer isDriverProfilePhoneProbe:arrEv] &&
+                    [arrEv.primaryNormalizedPhone isEqualToString:@"0902811740"] &&
+                    [arrEv.serviceDisplayName isEqualToString:@"Green Bike"],
+                    "31D: Nested data[0] ACTIVE order without ULID must NOT be dropped as driver profile and must resolve service & customer phone");
 
         printf("==> Verification Suite Complete: %d passed, %d failed.\n", gPasses, gFailures);
         return (gFailures == 0) ? 0 : 1;

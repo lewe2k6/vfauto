@@ -67,9 +67,9 @@ jobs:
       - name: Publish Direct Download Release for Safari iPhone
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v5.6.14-ts
-          name: "Pin & Nhiệt Độ v5.6.14 (Thẻ SĐT Khách Hoàn Chỉnh: Tách Người Gửi/Nhận + Chặn Tuyệt Đối SĐT Tài Xế + Dọn Log Sạch)"
-          body: "Bản v5.6.14 hoàn thiện tính năng gửi SĐT khách bấm gọi 1 chạm trên Telegram theo dữ liệu thật GSM 3.21.1: (1) Tách rõ SĐT Người gửi/Lấy (path[0]) và Người nhận/Giao (path[1]) cho đơn Express khi 2 số khác nhau (nếu giống nhau gom gọn 1 số); (2) Tự động học mọi SĐT tài xế từ [DRV] data.driver.phone_number & LocalPreferences + loại thẳng gói trạng thái st=ONLINE không có mã đơn để không bao giờ bắn nhầm số của tài xế; (3) Tắt spam log [PHONE-DIAG] trên đơn COMPLETED/ONLINE (vẫn giữ nút Test Telegram soi chẩn đoán khi cần)."
+          tag_name: v5.6.15-ts
+          name: "Pin & Nhiệt Độ v5.6.15 (Khôi Phục Quét SĐT Nhạy Như v5.6.12 + Luôn Gửi SĐT Qua Log Tele + Mở Ngưỡng 4h Express 2H)"
+          body: "Khắc phục triệt để lỗi hụt gửi SĐT sang log Telegram trên v5.6.13/v5.6.14: (1) Cho phép dòng [SĐT KHÁCH] luôn đi thẳng sang Telegram ở mọi chế độ (Mode 0 & Mode 1) song song cùng thẻ bấm gọi 1 chạm tách Người gửi/Người nhận; (2) Khôi phục quét thư mục gọn nhẹ maxDepth:1 y như v5.6.12 (hết nghẽn stat cache & bỏ quét nền tranh khóa lúc boot); (3) Nâng ngưỡng hạn ULID đơn đang chạy từ 45 phút -> 4 tiếng để đơn Express 2H không bao giờ bị lọc nhầm; (4) Mở rộng đọc orderId/status tới depth<=4 và chỉ chặn gói tài xế st=ONLINE/OFFLINE + số [DRV] của tài xế."
           prerelease: false
           files: |
             build/PinNhietDo_TS.tipa
