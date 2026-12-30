@@ -631,8 +631,8 @@ static void recordStructuredOrderAndSyncTelegram(ScreenAnalysis *ana,
     NSInteger origFare = (ana.detectedPriceVND > 0) ? ana.detectedPriceVND : (sn ? sn.originalFareVND : 0);
     NSInteger payFare  = (sn && sn.totalPayVND > 0) ? sn.totalPayVND : origFare;
     NSInteger discount = (sn && sn.discountVND > 0) ? sn.discountVND : ((origFare > payFare && payFare > 0) ? (origFare - payFare) : 0);
-    double pKm = (ana.detectedPickupDistanceKm > 0.05) ? ana.detectedPickupDistanceKm : (sn ? sn.pickupDistanceKm : 0.0);
-    double dKm = (ana.estimatedDistanceKm > 0.05) ? ana.estimatedDistanceKm : (sn ? sn.serverDistanceKm : 0.0);
+    double pKm = (ana.detectedPickupDistanceKm >= 0.01) ? ana.detectedPickupDistanceKm : (sn ? sn.pickupDistanceKm : 0.0);
+    double dKm = (ana.estimatedDistanceKm >= 0.01) ? ana.estimatedDistanceKm : (sn ? sn.serverDistanceKm : 0.0);
 
     NSString *pName = (sn && sn.pickupName.length > 0) ? sn.pickupName : @"";
     NSString *dName = (sn && sn.dropoffName.length > 0) ? sn.dropoffName : @"";

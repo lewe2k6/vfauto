@@ -190,8 +190,10 @@ static const NSUInteger kTelegramMaxQueueItems  = 600;   // RAM ceiling when off
         }
         [html appendString:@"\n"];
     }
-    if (pKm > 0.05 || dKm > 0.05) {
-        [html appendFormat:@"📍 Đón: <b>%.1f km</b>  |  Giao: <b>%.1f km</b>\n", pKm, dKm];
+    if (pKm >= 0.01 || dKm >= 0.01) {
+        NSString *pTxt = (pKm >= 0.01) ? [NSString stringWithFormat:@"%.1f km", pKm] : @"?";
+        NSString *dTxt = (dKm >= 0.01) ? [NSString stringWithFormat:@"%.1f km", dKm] : @"?";
+        [html appendFormat:@"📍 Đón: <b>%@</b>  |  Giao: <b>%@</b>\n", pTxt, dTxt];
     }
     if (pName.length > 0 || dName.length > 0) {
         [html appendFormat:@"👤 <b>%@</b> → <b>%@</b>\n",

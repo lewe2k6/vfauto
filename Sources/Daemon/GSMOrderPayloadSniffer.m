@@ -909,47 +909,66 @@ static void gsmWalkPhoneJSONNode(id node,
     }
 
     // 3. Extract Delivery Distance (km) & Driver->Pickup Distance (km)
-    // Verified from GSM OrderViewModel.toDistanceInfo:
-    // - Delivery distance: OrderDetail.distance or OrderSameDayDetail.GroupData.group_distance (km)
-    // - Approach distance: trip_data.estimate_distance_arrival or OrderDetail.pickup_distance (km; auto-normalize meters if > 120)
-    double (^normalizeDistKm)(id) = ^double(id rawVal) {
+    // Verified from GSM 3.21.1 MDModels & MDOrderBusiness:
+    // - Delivery distance: delivery_distance / delivery_distance_display / distance / group_data.group_distance (km; meters if > 120)
+    // - Approach distance: trip_data.estimate_distance_arrival / distance_to_pickup / pickup_distance (km; meters if > 25)
+    double (^normalizeDistKmWithMeterCutoff)(id, double) = ^double(id rawVal, double meterCutoff) {
         if (!rawVal || [rawVal isKindOfClass:[NSNull class]]) return 0.0;
         double v = 0.0;
         if ([rawVal isKindOfClass:[NSNumber class]]) {
             v = [rawVal doubleValue];
         } else if ([rawVal isKindOfClass:[NSString class]]) {
-            NSString *s = [(NSString *)rawVal stringByReplacingOccurrencesOfString:@"," withString:@"."];
+            NSString *s = [[(NSString *)rawVal lowercaseString] stringByReplacingOccurrencesOfString:@"," withString:@"."];
+            BOOL explicitMeters = ([s containsString:@" m"] || [s hasSuffix:@"m"]) && ![s containsString:@"km"];
             v = [s doubleValue];
+            if (explicitMeters && v >= 10.0 && v <= 200000.0) {
+                v /= 1000.0;
+                return (v >= 0.01 && v < 200.0) ? v : 0.0;
+            }
         } else {
             return 0.0;
         }
         if (!isfinite(v) || v <= 0.0) return 0.0;
-        if (v > 120.0 && v <= 200000.0) {
-            v /= 1000.0; // Defensive normalization if an endpoint sends meters instead of km
+        if (v > meterCutoff && v <= 200000.0) {
+            v /= 1000.0; // Defensive normalization when an endpoint returns meters instead of km
         }
         return (v >= 0.01 && v < 200.0) ? v : 0.0;
     };
+    double (^normalizeDeliveryDistKm)(id) = ^double(id rawVal) { return normalizeDistKmWithMeterCutoff(rawVal, 120.0); };
+    double (^normalizePickupDistKm)(id)   = ^double(id rawVal) { return normalizeDistKmWithMeterCutoff(rawVal, 25.0); };
 
     NSDictionary *topTripData = [d[@"trip_data"] isKindOfClass:[NSDictionary class]] ? d[@"trip_data"] : nil;
     NSDictionary *grpTripData = (groupDataDict && [groupDataDict[@"trip_data"] isKindOfClass:[NSDictionary class]])
         ? groupDataDict[@"trip_data"]
         : nil;
 
-    id distVal = d[@"distance"];
-    if (!distVal && topTripData) {
-        distVal = topTripData[@"distance"];
+    NSArray *delivCandidates = @[
+        d[@"delivery_distance"] ?: [NSNull null],
+        d[@"delivery_distance_display"] ?: [NSNull null],
+        d[@"distance"] ?: [NSNull null],
+        (topTripData ? (topTripData[@"delivery_distance"] ?: [NSNull null]) : [NSNull null]),
+        (topTripData ? (topTripData[@"distance"] ?: [NSNull null]) : [NSNull null]),
+        (groupDataDict ? (groupDataDict[@"group_distance"] ?: [NSNull null]) : [NSNull null]),
+        (groupDataDict ? (groupDataDict[@"delivery_distance"] ?: [NSNull null]) : [NSNull null]),
+        (groupDataDict ? (groupDataDict[@"distance"] ?: [NSNull null]) : [NSNull null]),
+        (groupDataDict ? (groupDataDict[@"total_distance"] ?: [NSNull null]) : [NSNull null])
+    ];
+    double delivKm = 0.0;
+    for (id candVal in delivCandidates) {
+        double km = normalizeDeliveryDistKm(candVal);
+        if (km > 0.0) {
+            delivKm = km;
+            break;
+        }
     }
-    if (!distVal && groupDataDict) {
-        distVal = groupDataDict[@"group_distance"] ?: (groupDataDict[@"distance"] ?: groupDataDict[@"total_distance"]);
-    }
-    double delivKm = normalizeDistKm(distVal);
     if (delivKm > 0.0) {
         ord.serverDistanceKm = delivKm;
     } else if (ordersArr.count > 0) {
         double sumKm = 0.0;
         for (id subItem in ordersArr) {
             if ([subItem isKindOfClass:[NSDictionary class]]) {
-                double skm = normalizeDistKm(subItem[@"distance"]);
+                id subDist = subItem[@"delivery_distance"] ?: subItem[@"distance"];
+                double skm = normalizeDeliveryDistKm(subDist);
                 if (skm > 0.0 && skm < 100.0) sumKm += skm;
             }
         }
@@ -963,20 +982,24 @@ static void gsmWalkPhoneJSONNode(id node,
     NSArray *pickupCandidates = @[
         topTripData[@"estimate_distance_arrival"] ?: [NSNull null],
         grpTripData[@"estimate_distance_arrival"] ?: [NSNull null],
+        d[@"distance_to_pickup"] ?: [NSNull null],
+        (topTripData ? (topTripData[@"distance_to_pickup"] ?: [NSNull null]) : [NSNull null]),
+        (grpTripData ? (grpTripData[@"distance_to_pickup"] ?: [NSNull null]) : [NSNull null]),
         d[@"pickup_distance"] ?: [NSNull null],
         (groupDataDict ? (groupDataDict[@"pickup_distance"] ?: [NSNull null]) : [NSNull null]),
         d[@"estimate_distance_arrival"] ?: [NSNull null],
+        (firstSubOrder ? (firstSubOrder[@"distance_to_pickup"] ?: [NSNull null]) : [NSNull null]),
         (firstSubOrder ? (firstSubOrder[@"pickup_distance"] ?: [NSNull null]) : [NSNull null])
     ];
     for (id candVal in pickupCandidates) {
-        double km = normalizeDistKm(candVal);
+        double km = normalizePickupDistKm(candVal);
         if (km > 0.0) {
             pickupKm = km;
             break;
         }
     }
     if (pickupKm <= 0.0 && firstSubOrder && [firstSubOrder[@"trip_data"] isKindOfClass:[NSDictionary class]]) {
-        pickupKm = normalizeDistKm(firstSubOrder[@"trip_data"][@"estimate_distance_arrival"]);
+        pickupKm = normalizePickupDistKm(firstSubOrder[@"trip_data"][@"estimate_distance_arrival"]);
     }
     if (pickupKm <= 0.0) {
         NSArray *dispDrivers = [topTripData[@"dispatch_drivers"] isKindOfClass:[NSArray class]]
@@ -984,7 +1007,7 @@ static void gsmWalkPhoneJSONNode(id node,
             : ([grpTripData[@"dispatch_drivers"] isKindOfClass:[NSArray class]] ? grpTripData[@"dispatch_drivers"] : nil);
         for (id drvObj in dispDrivers) {
             if ([drvObj isKindOfClass:[NSDictionary class]]) {
-                double km = normalizeDistKm(drvObj[@"estimate_distance_arrival"]);
+                double km = normalizePickupDistKm(drvObj[@"estimate_distance_arrival"]);
                 if (km > 0.0) {
                     pickupKm = km;
                     break;
@@ -1323,6 +1346,22 @@ static void gsmWalkPhoneJSONNode(id node,
         ts = ulidTs;
     }
     ord.orderTimestampEpoch = (ts > 0.0) ? ts : ord.sniffedAtEpoch;
+
+    // 0ms exact GPS Haversine fallback for serverDistanceKm when JSON provides pickup+dropoff coords but omits distance
+    if (ord.serverDistanceKm < 0.01 && ord.hasPickupCoords && ord.hasDropoffCoords) {
+        double dLat = (ord.dropoffLat - ord.pickupLat) * M_PI / 180.0;
+        double dLng = (ord.dropoffLng - ord.pickupLng) * M_PI / 180.0;
+        double la1  = ord.pickupLat * M_PI / 180.0;
+        double la2  = ord.dropoffLat * M_PI / 180.0;
+        double sinA = sin(dLat * 0.5);
+        double sinB = sin(dLng * 0.5);
+        double h = sinA * sinA + cos(la1) * cos(la2) * sinB * sinB;
+        double straightKm = 2.0 * 6371.0 * asin(fmin(1.0, sqrt(fmax(0.0, h))));
+        double roadKm = straightKm * 1.32;
+        if (isfinite(roadKm) && roadKm >= 0.05 && roadKm < 150.0) {
+            ord.serverDistanceKm = roadKm;
+        }
+    }
 
     GSMPhoneProbeEvent *pEv = [GSMOrderPayloadSniffer extractPhoneProbeFromJSONDictionary:rootDict sourceTag:sourceTag];
     if (!pEv) pEv = [[GSMPhoneProbeEvent alloc] init];

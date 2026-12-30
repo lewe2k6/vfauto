@@ -36,7 +36,7 @@ jobs:
           make all
           ls -lh build/
 
-      - name: "Run Native Objective-C Verification Suite (31 Suites - Sniffer, Food, Phone, AR-Sync, HUD, Telegram & GiaGocLive)"
+      - name: "Run Native Objective-C Verification Suite (32 Suites - Sniffer, Food, Distance, Phone, AR-Sync, HUD, Telegram & GiaGocLive)"
         run: |
           clang -fobjc-arc -O2 -Wno-deprecated-declarations -IShared -ISources/Daemon -ISources/GiaGocApp \
             scripts/verify_sniffer_suite.m \
@@ -67,9 +67,9 @@ jobs:
       - name: Publish Direct Download Release for Safari iPhone
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v5.6.15-ts
-          name: "Pin & Nhiệt Độ v5.6.15 (Khôi Phục Quét SĐT Nhạy Như v5.6.12 + Luôn Gửi SĐT Qua Log Tele + Mở Ngưỡng 4h Express 2H)"
-          body: "Khắc phục triệt để lỗi hụt gửi SĐT sang log Telegram trên v5.6.13/v5.6.14: (1) Cho phép dòng [SĐT KHÁCH] luôn đi thẳng sang Telegram ở mọi chế độ (Mode 0 & Mode 1) song song cùng thẻ bấm gọi 1 chạm tách Người gửi/Người nhận; (2) Khôi phục quét thư mục gọn nhẹ maxDepth:1 y như v5.6.12 (hết nghẽn stat cache & bỏ quét nền tranh khóa lúc boot); (3) Nâng ngưỡng hạn ULID đơn đang chạy từ 45 phút -> 4 tiếng để đơn Express 2H không bao giờ bị lọc nhầm; (4) Mở rộng đọc orderId/status tới depth<=4 và chỉ chặn gói tài xế st=ONLINE/OFFLINE + số [DRV] của tài xế."
+          tag_name: v5.6.16-ts
+          name: "Pin & Nhiệt Độ v5.6.16 (Fix Chuẩn 100% Quãng Đường Đón vs Giao Express/Bike + Nối Đo Ngoại Tuyến 123k Ghim Hà Nội)"
+          body: "Khắc phục triệt để lỗi đọc ngược/lệch khoảng cách Điểm nhận vs Điểm giao trên v5.6.16: (1) Sửa đúng dòng km trên popup Xanh SM ('0.4 km • 1 điểm nhận • 1 điểm giao', '0.22km • 1 điểm đến') là khoảng cách ĐI ĐÓN (ocrPickupKm), sắp xếp top-down & gộp khối ngang tránh Vision trả sai thứ tự; (2) Nối bộ đo quãng đường Điểm nhận -> Điểm giao (Server JSON -> GPS -> CSDL 123.757 ghim Hà Nội ngoại tuyến 0.05ms) cho cả Express & Bike thay vì để Giao lấy nhầm số Đón; (3) Chặn ⚡SNIPE nhận mù Express khi JSON thiếu estimate_distance_arrival; (4) Hỗ trợ thêm khóa delivery_distance / distance_to_pickup của GSM 3.21.1 và sửa chuẩn hóa mét -> km cho khoảng cách đón 26m..120m."
           prerelease: false
           files: |
             build/PinNhietDo_TS.tipa

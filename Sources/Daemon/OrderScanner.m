@@ -199,7 +199,7 @@
         if (!isfinite(val) || val <= 0.0) continue;
 
         if ([unit isEqualToString:@"km"]) {
-            if (val >= 0.05 && val <= 200.0) {
+            if (val >= 0.01 && val <= 200.0) {
                 return val;
             }
         } else if ([unit isEqualToString:@"m"]) {
@@ -973,7 +973,7 @@ static inline NSString *arCliffBadgeTag(double nextAR) {
             BOOL fareExempt   = (config.expressCloserExemptFareVND > 0 && fare >= config.expressCloserExemptFareVND);
             double pKm = sniffed.pickupDistanceKm;
             double dKm = sniffed.serverDistanceKm;
-            if (groupAllowed && !fareExempt && pKm > 0.05 && dKm > 0.05 && (dKm + 0.001) < pKm) {
+            if (groupAllowed && !fareExempt && pKm >= 0.01 && dKm >= 0.01 && (dKm + 0.001) < pKm) {
                 ARRecoveryTier arTier = config.arGuardEnabled ? [self activeARRecoveryTier] : ARRecoveryTierNormal;
                 double arPct          = [self activeAREffectivePct];
                 if (arTier != ARRecoveryTierNormal || cliffBreach) {
@@ -1635,6 +1635,22 @@ static inline NSString *arCliffBadgeTag(double nextAR) {
         }
     }
 
+    // v5.6.16 Express Closer-Dropoff Safety Guard:
+    // If Express closer-dropoff filter is active & applicable to this order, and the JSON payload omitted
+    // Driver->Pickup distance (estimate_distance_arrival) or Delivery distance, NEVER blindly SNIPE-accept in 0ms!
+    // Fall through to Full OCR (+40ms) to read the exact popup pickup km line ("2.8 km • 1 điểm nhận • 1 điểm giao")
+    // and measure Pickup -> Dropoff road distance before deciding!
+    if (freshOrder.isExpressDelivery &&
+        config.expressRejectCloserDropoff &&
+        preEval.orderAction == OrderActionTapAccept) {
+        BOOL grpApplies = (!freshOrder.isGroupOrder || config.expressCloserApplyToGroup);
+        BOOL fareExempt = (config.expressCloserExemptFareVND > 0 && freshOrigFare >= config.expressCloserExemptFareVND);
+        if (grpApplies && !fareExempt &&
+            (freshOrder.pickupDistanceKm < 0.01 || freshOrder.serverDistanceKm < 0.01)) {
+            return nil;
+        }
+    }
+
     // All 5 Anti-Mis-Tap Locks PASSED! Construct ScreenAnalysis in ~15ms:
     ScreenAnalysis *res = [[ScreenAnalysis alloc] init];
     res.offlinePowerPoint      = CGPointMake(config.manualOfflineX, config.manualOfflineY);
@@ -2080,9 +2096,12 @@ static inline NSString *arCliffBadgeTag(double nextAR) {
             if ([t containsString:@"tien mat"] || [t containsString:@"the/vi"] || [t containsString:@"the / vi"]) {
                 hasPaymentTag = YES;
             }
-            if (([t containsString:@"km"] || [t containsString:@" m"]) &&
-                ([t containsString:@"diem"] || [t containsString:@"1 "])) {
-                if (!kmSummaryBlk) {
+            if (b.uiCenter.y < screenSize.height * 0.48 &&
+                ([t containsString:@"km"] || [t containsString:@" m"]) &&
+                ([t containsString:@"diem"] || [t containsString:@"cach"] || [t containsString:@"1 "] || [t containsString:@"2 "] || [t containsString:@"3 "])) {
+                // Always pick the TOPMOST (lowest uiCenter.y) route summary header ("0.4 km • 1 điểm nhận • 1 điểm giao" / "0.22km • 1 điểm đến")
+                // because Apple Vision returns blocks bottom-to-top!
+                if (!kmSummaryBlk || b.uiCenter.y < kmSummaryBlk.uiCenter.y) {
                     kmLineY = b.uiCenter.y;
                     kmSummaryBlk = b;
                 }
@@ -2412,6 +2431,58 @@ static inline NSString *arCliffBadgeTag(double nextAR) {
             }
         }
 
+        // v5.6.16 Verified GSM Popup Distance Semantics:
+        // On Green SM Driver's Order Popup, the top route summary line ("0.4 km • 1 điểm nhận • 1 điểm giao",
+        // "0.22km • 1 điểm đến", "1.95 km • 1 điểm nhận • 1 điểm giao") displays Driver -> Pickup approach distance (ĐÓN),
+        // NOT delivery distance (GIAO)! Delivery distance is NEVER printed on the popup unless an explicit label appears.
+        double ocrPickupKm = 0.0;
+        double ocrExplicitDelivKm = 0.0;
+        if (kmSummaryBlk) {
+            ocrPickupKm = [self extractDistanceKmFromString:kmSummaryBlk.rawText];
+            // Also check horizontal sibling blocks on the exact same row (|Δy| <= 10pt) in case Vision split "0.4 km" from "• 1 điểm nhận"
+            if (ocrPickupKm < 0.01) {
+                for (OCRTextBlock *b in blocks) {
+                    if (b != kmSummaryBlk && fabs(b.uiCenter.y - kmSummaryBlk.uiCenter.y) <= 10.0) {
+                        double dk = [self extractDistanceKmFromString:b.rawText];
+                        if (dk >= 0.01) {
+                            ocrPickupKm = dk;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        // Fallback: if kmSummaryBlk wasn't matched (e.g. "0.4 km" and "1 điểm nhận" were completely split),
+        // scan the narrow summary band strictly ABOVE routeTopY (below fare header) for Driver -> Pickup km.
+        if (ocrPickupKm < 0.01) {
+            CGFloat bandMinY = cuocPhiBlock ? (CGRectGetMaxY(cuocPhiBlock.uiRect) + 4.0) : 95.0;
+            CGFloat bandMaxY = routeTopY + 6.0;
+            OCRTextBlock *bestBandBlk = nil;
+            for (OCRTextBlock *b in blocks) {
+                if (b.uiCenter.y >= bandMinY && b.uiCenter.y <= bandMaxY && b.uiCenter.x < screenSize.width * 0.72) {
+                    double dk = [self extractDistanceKmFromString:b.rawText];
+                    if (dk >= 0.01 && (!bestBandBlk || b.uiCenter.y < bestBandBlk.uiCenter.y)) {
+                        bestBandBlk = b;
+                        ocrPickupKm = dk;
+                    }
+                }
+            }
+        }
+        // Check if a separate explicit delivery-distance label ever appears ("quang duong giao" / "tong quang duong")
+        for (OCRTextBlock *b in blocks) {
+            if (b == kmSummaryBlk || b.uiCenter.y < 55.0 || b.uiCenter.y > routeBotY) continue;
+            NSString *nt = b.normText ?: @"";
+            if ([nt containsString:@"quang duong giao"] || [nt containsString:@"tong quang duong"] || [nt containsString:@"giao hang:"]) {
+                double dk = [self extractDistanceKmFromString:b.rawText];
+                if (dk >= 0.01) {
+                    ocrExplicitDelivKm = dk;
+                    break;
+                }
+            }
+        }
+        double resolvedPickupKm = (sniffed && sniffed.pickupDistanceKm >= 0.01) ? sniffed.pickupDistanceKm : ocrPickupKm;
+        res.detectedPickupDistanceKm = resolvedPickupKm;
+
         // Cool Cyan icon on uncovered header is strictly Ride/Bike (never Food);
         // NEVER infer Food from pickup shop name regex ("Quần áo" -> "quan " false positive on Shopee Express!) or orange icon pixels!
         if (!isHeaderFood && !isHeaderNonFood && hasTopWhiteHeader && headerIconCoolRide) {
@@ -2706,38 +2777,32 @@ static inline NSString *arCliffBadgeTag(double nextAR) {
                 }
             }
 
-            // 1B. Express Closer Dropoff Filter (Soft Reject: deliveryDistKm < pickupDistKm)
+            // 1B. Unified Non-Food Distance Resolution (Pickup = Server -> OCR Popup Summary; Delivery = Server -> GPS -> 123k Offline Hanoi DB)
+            double pKm = resolvedPickupKm;
+            double dKm = (sniffed && sniffed.serverDistanceKm >= 0.01) ? sniffed.serverDistanceKm : ocrExplicitDelivKm;
+            NSString *dKmSrc = (sniffed && sniffed.serverDistanceKm >= 0.01) ? @"GóiTin" : @"";
+            if (dKm < 0.01 && (pTit.length >= 3 || pSub.length >= 6) && (dTit.length >= 3 || dSub.length >= 6)) {
+                double estKm = 0.0;
+                NSString *estTag = nil;
+                if ([[HanoiFoodFilterEngine sharedEngine] estimateRouteDistanceKmForPickupTitle:pTit
+                                                                                 pickupSubtitle:pSub
+                                                                                   dropoffTitle:dTit
+                                                                                dropoffSubtitle:dSub
+                                                                                   sniffedOrder:sniffed
+                                                                                    thresholdKm:(pKm >= 0.01 ? pKm : 3.0)
+                                                                                          outKm:&estKm
+                                                                                      outSource:&estTag]) {
+                    if (estKm >= 0.01) {
+                        dKm = estKm;
+                        dKmSrc = estTag ?: @"OfflineHN";
+                    }
+                }
+            }
+            res.detectedPickupDistanceKm = pKm;
+            if (dKm >= 0.01) res.estimatedDistanceKm = dKm;
+
+            // Express Closer Dropoff Filter (Soft Reject: deliveryDistKm < pickupDistKm)
             if (!isPassengerBikeOnScreen && isExpressDeliveryOnScreen && config.expressRejectCloserDropoff) {
-                double ocrDelivKm = kmSummaryBlk ? [self extractDistanceKmFromString:kmSummaryBlk.rawText] : 0.0;
-                double ocrPickupKm = 0.0;
-                for (OCRMergedRouteLine *ln in pickupLines) {
-                    NSString *nt = ln.normText ?: @"";
-                    if ([nt containsString:@"cach"] || [nt containsString:@"diem nhan"] || [nt containsString:@"km"] || [nt containsString:@" m"]) {
-                        double dk = [self extractDistanceKmFromString:ln.rawText];
-                        if (dk > 0.05) {
-                            ocrPickupKm = dk;
-                            break;
-                        }
-                    }
-                }
-                if (ocrPickupKm <= 0.05) {
-                    CGFloat maxPickScanY = (yellowDotY > routeTopY + 12.0) ? (CGFloat)yellowDotY : (routeTopY + 120.0);
-                    for (OCRTextBlock *b in blocks) {
-                        if (b.uiCenter.y > routeTopY - 12.0 && b.uiCenter.y < maxPickScanY && b != kmSummaryBlk) {
-                            double dk = [self extractDistanceKmFromString:b.rawText];
-                            if (dk > 0.05) {
-                                ocrPickupKm = dk;
-                                break;
-                            }
-                        }
-                    }
-                }
-
-                double pKm = (sniffed && sniffed.pickupDistanceKm > 0.05) ? sniffed.pickupDistanceKm : ocrPickupKm;
-                double dKm = (sniffed && sniffed.serverDistanceKm > 0.05) ? sniffed.serverDistanceKm : ocrDelivKm;
-                res.detectedPickupDistanceKm = pKm;
-                if (dKm > 0.05) res.estimatedDistanceKm = dKm;
-
                 BOOL isGroupExp = (sniffed && sniffed.isGroupOrder) ||
                                   [joinedHeaderNorm containsString:@"2h"] ||
                                   [joinedHeaderNorm containsString:@"combo"] ||
@@ -2747,8 +2812,11 @@ static inline NSString *arCliffBadgeTag(double nextAR) {
                                   [joinedHeaderNorm containsString:@"sameday"];
                 BOOL groupAllowed = (!isGroupExp || config.expressCloserApplyToGroup);
                 BOOL fareExempt   = (config.expressCloserExemptFareVND > 0 && detectedFare >= config.expressCloserExemptFareVND);
+                NSString *srcHint = (dKmSrc.length > 0 && ![dKmSrc isEqualToString:@"GóiTin"])
+                    ? [NSString stringWithFormat:@" [%@]", dKmSrc]
+                    : @"";
 
-                if (groupAllowed && !fareExempt && pKm > 0.05 && dKm > 0.05 && (dKm + 0.001) < pKm) {
+                if (groupAllowed && !fareExempt && pKm >= 0.01 && dKm >= 0.01 && (dKm + 0.001) < pKm) {
                     ARRecoveryTier arTier = config.arGuardEnabled ? [self activeARRecoveryTier] : ARRecoveryTierNormal;
                     double arPct          = [self activeAREffectivePct];
                     if (arTier != ARRecoveryTierNormal || cliffBreachNF) {
@@ -2764,16 +2832,16 @@ static inline NSString *arCliffBadgeTag(double nextAR) {
                                                                             screenSize:screenSize
                                                                                 config:config];
                         res.orderReason = (detectedFare > 0)
-                            ? [NSString stringWithFormat:@"%@ %@ (%ldđ%@ • Giao %.1fkm < Nhận %.1fkm) -> NHẬN KÉO TỈ LỆ",
-                               badge, svcLabel, (long)detectedFare, nonFoodDiscNote, dKm, pKm]
-                            : [NSString stringWithFormat:@"%@ %@ (Giao %.1fkm < Nhận %.1fkm) -> NHẬN KÉO TỈ LỆ",
-                               badge, svcLabel, dKm, pKm];
+                            ? [NSString stringWithFormat:@"%@ %@ (%ldđ%@ • Giao %.1fkm%@ < Nhận %.1fkm) -> NHẬN KÉO TỈ LỆ",
+                               badge, svcLabel, (long)detectedFare, nonFoodDiscNote, dKm, srcHint, pKm]
+                            : [NSString stringWithFormat:@"%@ %@ (Giao %.1fkm%@ < Nhận %.1fkm) -> NHẬN KÉO TỈ LỆ",
+                               badge, svcLabel, dKm, srcHint, pKm];
                         return res;
                     }
                     if (headerWasCoveredByBanner && retryCount < 4) {
                         res.orderAction = OrderActionHeaderCovered;
-                        res.orderReason = [NSString stringWithFormat:@"%@ (Giao %.1fkm < Nhận %.1fkm) nhưng Banner đang che nút [X] -> Vuốt hất Banner trước...",
-                                           svcLabel, dKm, pKm];
+                        res.orderReason = [NSString stringWithFormat:@"%@ (Giao %.1fkm%@ < Nhận %.1fkm) nhưng Banner đang che nút [X] -> Vuốt hất Banner trước...",
+                                           svcLabel, dKm, srcHint, pKm];
                         return res;
                     }
                     res.orderAction = OrderActionTapRejectX;
@@ -2782,10 +2850,10 @@ static inline NSString *arCliffBadgeTag(double nextAR) {
                                                                        screenSize:screenSize
                                                                            config:config];
                     res.orderReason = (detectedFare > 0)
-                        ? [NSString stringWithFormat:@"%@ (%ldđ%@ • Giao %.1fkm < Nhận %.1fkm) -> BẤM [X]",
-                           svcLabel, (long)detectedFare, nonFoodDiscNote, dKm, pKm]
-                        : [NSString stringWithFormat:@"%@ (Giao %.1fkm < Nhận %.1fkm) -> BẤM [X]",
-                           svcLabel, dKm, pKm];
+                        ? [NSString stringWithFormat:@"%@ (%ldđ%@ • Giao %.1fkm%@ < Nhận %.1fkm) -> BẤM [X]",
+                           svcLabel, (long)detectedFare, nonFoodDiscNote, dKm, srcHint, pKm]
+                        : [NSString stringWithFormat:@"%@ (Giao %.1fkm%@ < Nhận %.1fkm) -> BẤM [X]",
+                           svcLabel, dKm, srcHint, pKm];
                     return res;
                 }
             }
@@ -2794,7 +2862,7 @@ static inline NSString *arCliffBadgeTag(double nextAR) {
             if (isPassengerBikeOnScreen && config.filterBikeEnabled) {
                 ARRecoveryTier arTier = config.arGuardEnabled ? [self activeARRecoveryTier] : ARRecoveryTierNormal;
                 double arPct          = [self activeAREffectivePct];
-                double bikeKm         = (sniffed && sniffed.serverDistanceKm > 0.1) ? sniffed.serverDistanceKm : 0.0;
+                double bikeKm         = (dKm >= 0.1) ? dKm : 0.0;
                 BOOL wouldSoftReject  = config.rejectAllBike || (detectedFare > 0 && detectedFare < config.minBikePriceVND);
 
                 if (arTier != ARRecoveryTierNormal || cliffBreachNF) {

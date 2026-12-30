@@ -1943,4 +1943,54 @@ static BOOL containsNormalizedPhraseOnWordBoundary(NSString *haystack, NSString 
     return ev;
 }
 
+- (BOOL)estimateRouteDistanceKmForPickupTitle:(NSString *)pickupTitle
+                               pickupSubtitle:(NSString *)pickupSubtitle
+                                 dropoffTitle:(NSString *)dropoffTitle
+                              dropoffSubtitle:(NSString *)dropoffSubtitle
+                                 sniffedOrder:(GSMSniffedOrder *)sniffedOrder
+                                  thresholdKm:(double)thresholdKm
+                                        outKm:(double *)outKm
+                                    outSource:(NSString * __strong *)outSource {
+    if (!outKm) return NO;
+    *outKm = 0.0;
+    if (outSource) *outSource = @"";
+
+    if (sniffedOrder) {
+        if (sniffedOrder.serverDistanceKm >= 0.01 && sniffedOrder.serverDistanceKm < 150.0) {
+            *outKm = sniffedOrder.serverDistanceKm;
+            if (outSource) *outSource = [NSString stringWithFormat:@"GóiTin-%@", sniffedOrder.sniffSourceTag ?: @"GSM"];
+            return YES;
+        }
+        if (sniffedOrder.hasPickupCoords && sniffedOrder.hasDropoffCoords) {
+            return [self computeMotorbikeDistanceFromExactLatA:sniffedOrder.pickupLat
+                                                          lngA:sniffedOrder.pickupLng
+                                                        toLatB:sniffedOrder.dropoffLat
+                                                          lngB:sniffedOrder.dropoffLng
+                                                   thresholdKm:thresholdKm
+                                                         outKm:outKm
+                                                     outSource:outSource];
+        }
+    }
+
+    NSString *effPickTit = pickupTitle ?: @"";
+    NSString *effPickSub = pickupSubtitle ?: @"";
+    NSString *effDropTit = dropoffTitle ?: @"";
+    NSString *effDropSub = dropoffSubtitle ?: @"";
+    if (sniffedOrder) {
+        if (sniffedOrder.pickupShortAddress.length > 0) effPickTit = sniffedOrder.pickupShortAddress;
+        if (sniffedOrder.pickupFullAddress.length > 0)  effPickSub = sniffedOrder.pickupFullAddress;
+        if (sniffedOrder.dropoffShortAddress.length > 0) effDropTit = sniffedOrder.dropoffShortAddress;
+        if (sniffedOrder.dropoffFullAddress.length > 0)  effDropSub = sniffedOrder.dropoffFullAddress;
+    }
+
+    return [self computeMotorbikeDistanceKmForPickupTitle:effPickTit
+                                           pickupSubtitle:effPickSub
+                                           matchedIndices:nil
+                                             dropoffTitle:effDropTit
+                                          dropoffSubtitle:effDropSub
+                                              thresholdKm:thresholdKm
+                                                    outKm:outKm
+                                                outSource:outSource];
+}
+
 @end

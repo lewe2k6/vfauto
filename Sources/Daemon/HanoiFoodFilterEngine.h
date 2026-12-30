@@ -46,6 +46,17 @@ typedef NS_ENUM(NSInteger, FoodFilterDecisionType) {
                                              config:(FilterConfig *)config
                                          retryCount:(NSInteger)retryCount;
 
+// Estimates Pickup -> Dropoff motorbike road distance (km) in <0.1ms (Server -> Exact GPS -> 123k Hanoi Offline DB -> Fast Geocode).
+// Used by Express closer-dropoff filter, Bike AR recovery km cap, and Telegram Order Cards.
+- (BOOL)estimateRouteDistanceKmForPickupTitle:(NSString *)pickupTitle
+                               pickupSubtitle:(NSString *)pickupSubtitle
+                                 dropoffTitle:(NSString *)dropoffTitle
+                              dropoffSubtitle:(NSString *)dropoffSubtitle
+                                 sniffedOrder:(GSMSniffedOrder *)sniffedOrder
+                                  thresholdKm:(double)thresholdKm
+                                        outKm:(double *)outKm
+                                    outSource:(NSString * __strong *)outSource;
+
 @end
 
 #endif /* HanoiFoodFilterEngine_h */

@@ -465,10 +465,10 @@ int main(int argc, const char *argv[]) {
                     elapsedOfflineMs);
 
         // ---------------------------------------------------------------------
-        // TEST 11: v5.6.15 Regression Guards — Food Pause 'NGHỈ 120s' & Active Trip 'TRONG CUỐC' Pill Rendering
+        // TEST 11: v5.6.16 Regression Guards — Food Pause 'NGHỈ 120s' & Active Trip 'TRONG CUỐC' Pill Rendering
         // ---------------------------------------------------------------------
-        ASSERT_TRUE([kCurrentDaemonVersion isEqualToString:@"5.6.15"],
-                    "kCurrentDaemonVersion must be 5.6.15 (got %s)", [kCurrentDaemonVersion UTF8String]);
+        ASSERT_TRUE([kCurrentDaemonVersion isEqualToString:@"5.6.16"],
+                    "kCurrentDaemonVersion must be 5.6.16 (got %s)", [kCurrentDaemonVersion UTF8String]);
         CGImageRef imgPause = [StealthStatusPillHUD createPillBitmapWithText:@"NGHỈ 120s"
                                                                    isCompact:YES
                                                                        bgRed:0.15 bgGreen:0.10 bgBlue:0.03 bgAlpha:0.91
@@ -2397,6 +2397,84 @@ int main(int argc, const char *argv[]) {
                     [arrEv.primaryNormalizedPhone isEqualToString:@"0902811740"] &&
                     [arrEv.serviceDisplayName isEqualToString:@"Green Bike"],
                     "31D: Nested data[0] ACTIVE order without ULID must NOT be dropped as driver profile and must resolve service & customer phone");
+
+        // =====================================================================
+        // TEST 32: v5.6.16 Express Pickup vs Delivery Distance Audit (3.21.1 Fields, <=120m Meter Cutoff, GPS Fallback & Card Formatting)
+        // =====================================================================
+        cfg.autoAcceptBike             = YES;
+        cfg.expressRejectCloserDropoff = YES;
+        cfg.expressCloserExemptFareVND = 50000;
+        cfg.expressCloserApplyToGroup  = NO;
+        [scanner setActiveARRecoveryTier:ARRecoveryTierNormal effectiveARPct:-1.0];
+
+        // 32A: GSM 3.21.1 delivery_distance + distance_to_pickup=85 (meters -> 0.085km, NEVER 85.0km!) -> MUST ACCEPT!
+        NSDictionary *exp32aJson = @{
+            @"id": @"01KZZZZZZZAAABBBCCCDDD32A1",
+            @"delivery_distance": @(2.4),
+            @"distance_to_pickup": @(85),
+            @"fee": @{ @"total_fee": @(22000), @"total_pay": @(22000) },
+            @"service": @{ @"display_name": @"Green Express Instant", @"service_type": @"EXPRESS-ONDEMAND" },
+            @"path": @[
+                @{ @"type": @"PICK UP", @"short_address": @"Trieu Khuc" },
+                @{ @"type": @"DROP OFF", @"short_address": @"Nguyen Trai" }
+            ]
+        };
+        GSMSniffedOrder *exp32aOrd = [GSMOrderPayloadSniffer parseOrderFromJSONDictionary:exp32aJson sourceTag:@"TestV32A"];
+        NSString *r32 = nil;
+        ASSERT_TRUE(exp32aOrd != nil &&
+                    fabs(exp32aOrd.pickupDistanceKm - 0.085) < 0.005 &&
+                    fabs(exp32aOrd.serverDistanceKm - 2.4) < 0.01 &&
+                    [scanner evaluateNonFoodActionForSniffedOrder:exp32aOrd config:cfg outReason:&r32] == OrderActionTapAccept,
+                    "32A: distance_to_pickup=85 (meters) must normalize to 0.085km (not 85km) & ACCEPT vs 2.4km delivery (got p=%.3f d=%.2f)",
+                    exp32aOrd ? exp32aOrd.pickupDistanceKm : -1.0, exp32aOrd ? exp32aOrd.serverDistanceKm : -1.0);
+
+        // 32B: Express JSON with pickup+dropoff GPS (Trieu Khuc -> DOJI Le Duan ~9.5km) and missing distance field -> Haversine*1.32 fallback (~9-11km) -> ACCEPT vs 0.4km pickup!
+        NSDictionary *exp32bJson = @{
+            @"id": @"01KZZZZZZZAAABBBCCCDDD32B1",
+            @"trip_data": @{ @"estimate_distance_arrival": @(0.4) },
+            @"fee": @{ @"total_fee": @(35000), @"total_pay": @(35000) },
+            @"service": @{ @"display_name": @"Green Express Instant", @"service_type": @"EXPRESS-ONDEMAND" },
+            @"path": @[
+                @{ @"type": @"PICK UP", @"short_address": @"Lang Nghe Trieu Khuc", @"lat": @(20.9805), @"lng": @(105.7990) },
+                @{ @"type": @"DROP OFF", @"short_address": @"DOJI Tower 5 Le Duan", @"lat": @(21.0288), @"lng": @(105.8412) }
+            ]
+        };
+        GSMSniffedOrder *exp32bOrd = [GSMOrderPayloadSniffer parseOrderFromJSONDictionary:exp32bJson sourceTag:@"TestV32B"];
+        ASSERT_TRUE(exp32bOrd != nil &&
+                    exp32bOrd.serverDistanceKm > 6.5 && exp32bOrd.serverDistanceKm < 14.0 &&
+                    fabs(exp32bOrd.pickupDistanceKm - 0.4) < 0.01 &&
+                    [scanner evaluateNonFoodActionForSniffedOrder:exp32bOrd config:cfg outReason:&r32] == OrderActionTapAccept,
+                    "32B: Missing distance field with Trieu Khuc->DOJI GPS coords must estimate ~9km delivery & ACCEPT vs 0.4km pickup (got d=%.2f)",
+                    exp32bOrd ? exp32bOrd.serverDistanceKm : -1.0);
+
+        // 32C: Short GPS delivery (~1.1km) vs far pickup (2.8km, fare 18k) -> MUST REJECT [X]!
+        NSDictionary *exp32cJson = @{
+            @"id": @"01KZZZZZZZAAABBBCCCDDD32C1",
+            @"trip_data": @{ @"estimate_distance_arrival": @(2.8) },
+            @"fee": @{ @"total_fee": @(18000), @"total_pay": @(18000) },
+            @"service": @{ @"display_name": @"Green Express Instant", @"service_type": @"EXPRESS-ONDEMAND" },
+            @"path": @[
+                @{ @"type": @"PICK UP", @"short_address": @"Trung Kinh", @"lat": @(21.0160), @"lng": @(105.7930) },
+                @{ @"type": @"DROP OFF", @"short_address": @"Yen Hoa", @"lat": @(21.0235), @"lng": @(105.7945) }
+            ]
+        };
+        GSMSniffedOrder *exp32cOrd = [GSMOrderPayloadSniffer parseOrderFromJSONDictionary:exp32cJson sourceTag:@"TestV32C"];
+        ASSERT_TRUE(exp32cOrd != nil &&
+                    exp32cOrd.serverDistanceKm > 0.5 && exp32cOrd.serverDistanceKm < 2.0 &&
+                    [scanner evaluateNonFoodActionForSniffedOrder:exp32cOrd config:cfg outReason:&r32] == OrderActionTapRejectX,
+                    "32C: Short GPS delivery (~1.1km) < 2.8km pickup (18k) MUST REJECT [X] (got d=%.2f reason=%s)",
+                    exp32cOrd ? exp32cOrd.serverDistanceKm : -1.0, [r32 ?: @"" UTF8String]);
+
+        // 32D: Telegram Order Card must render '?' instead of misleading '0.0 km' when one side is unknown
+        NSString *card32d = [TelegramLogRelay formatOrderCardHTMLFromRecord:@{
+            @"action": @"ACCEPT",
+            @"service": @"Green Express Instant",
+            @"origFare": @57000,
+            @"pickupKm": @0.4,
+            @"deliveryKm": @0.0
+        }];
+        ASSERT_TRUE([card32d containsString:@"📍 Đón: <b>0.4 km</b>  |  Giao: <b>?</b>"],
+                    "32D: Telegram Order Card must render '?' for unknown delivery distance instead of misleading 0.0 km");
 
         printf("==> Verification Suite Complete: %d passed, %d failed.\n", gPasses, gFailures);
         return (gFailures == 0) ? 0 : 1;
