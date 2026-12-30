@@ -1032,8 +1032,10 @@ static void gsmWalkPhoneJSONNode(id node,
             NSString *fAddr = [p[@"address"] isKindOfClass:[NSString class]] ? p[@"address"] : @"";
             NSString *note  = [p[@"address_note"] isKindOfClass:[NSString class]] ? p[@"address_note"] : @"";
 
-            double lat = [p[@"latitude"] respondsToSelector:@selector(doubleValue)] ? [p[@"latitude"] doubleValue] : 0.0;
-            double lng = [p[@"longitude"] respondsToSelector:@selector(doubleValue)] ? [p[@"longitude"] doubleValue] : 0.0;
+            id rawLat = p[@"latitude"] ?: p[@"lat"];
+            id rawLng = p[@"longitude"] ?: p[@"lng"];
+            double lat = [rawLat respondsToSelector:@selector(doubleValue)] ? [rawLat doubleValue] : 0.0;
+            double lng = [rawLng respondsToSelector:@selector(doubleValue)] ? [rawLng doubleValue] : 0.0;
             BOOL validCoord = (lat >= 8.0 && lat <= 24.0 && lng >= 102.0 && lng <= 110.5);
 
             if (!foundPickup && ([pType containsString:@"PICK"] || (!foundPickup && ![pType containsString:@"DROP"] && ![pType containsString:@"END"]))) {
